@@ -13,6 +13,7 @@ const PROXY_IPS = [
 const NAT64_PREFIXES = ['2a00:1098:2b::', '2a01:4f8:c2c:123f:64::', '2a01:4f9:c010:3f02:64::'];
 const CONNECT_TIMEOUT_MS = 3000;
 const KV_KEY = 'proxy_ips';
+const KV_COUNTRY_KEY = 'proxy_country';
 const MAX_PROXIES = 10;
 const MAX_REPLAY = 1 << 16;
 const MAX_FRAME = 1 << 20;
@@ -163,8 +164,24 @@ const toNat64 = (prefix, ip) => {
   return `[${prefix}${hex.slice(0, 4)}:${hex.slice(4)}]`;
 };
 
-const savedProxies = async (env) =>
-  (await env.KV?.get(KV_KEY, { type: 'json', cacheTtl: 60 }).catch(() => null)) ?? PROXY_IPS;
+const savedProxies = async (env, cached = true) =>
+  (await env.KV?.get(KV_KEY, cached ? { type: 'json', cacheTtl: 60 } : { type: 'json' }).catch(() => null)) ?? PROXY_IPS;
+
+const regionNames = (() => {
+  try { return new Intl.DisplayNames(['en'], { type: 'region' }); } catch { return null; }
+})();
+
+const validCountry = (code) => typeof code === 'string' && /^[A-Z]{2}$/.test(code);
+
+const countryInfo = (code) => {
+  const cc = typeof code === 'string' ? code.trim().toUpperCase() : '';
+  if (!validCountry(cc)) return { code: '', name: '' };
+  let name = cc;
+  try { name = regionNames?.of(cc) || cc; } catch {}
+  return { code: cc, name };
+};
+
+const savedCountry = async (env) => countryInfo(await env.KV?.get(KV_COUNTRY_KEY).catch(() => null));
 
 const buildRoutes = async (env) => [
   (host, port) => open(host, port),
@@ -380,11 +397,49 @@ const api = async (path, options) => {
   return res.json();
 };
 
+const CACHE_KEY = 'admin_state';
+const CACHE_TTL = 120000;
+const validCode = (c) => typeof c === 'string' && /^[A-Z]{2}$/.test(c);
+const readCache = () => {
+  try {
+    const state = JSON.parse(localStorage.getItem(CACHE_KEY));
+    return state && typeof state === 'object' ? state : {};
+  } catch { return {}; }
+};
+const writeCache = (state) => {
+  try { localStorage.setItem(CACHE_KEY, JSON.stringify({ ...state, savedAt: Date.now() })); } catch {}
+};
+const countryLabel = (cc) => emoji(cc) + ' ' + names.of(cc);
+
+const showCountry = (cc) => {
+  if (!validCode(cc)) {
+    $('country').value = '';
+    $('flag').hidden = true;
+    $('flag').removeAttribute('src');
+    return;
+  }
+  if (!$('country').querySelector('option[value="' + cc + '"]')) $('country').add(new Option(emoji(cc) + ' ' + names.of(cc), cc));
+  $('country').value = cc;
+  $('flag').src = 'https://flagcdn.com/w80/' + cc.toLowerCase() + '.png';
+  $('flag').alt = names.of(cc);
+  $('flag').hidden = false;
+};
+
+const saveCountry = async (country) => {
+  try {
+    const saved = await api('/admin/country', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ country }) });
+    writeCache({ country: validCode(saved.code) ? saved.code : '', proxies: $('proxies').value.split(NL).map((s) => s.trim()).filter(Boolean) });
+    return saved;
+  } catch { return null; }
+};
+
 const save = async () => {
   const list = $('proxies').value.split(NL).map((s) => s.trim()).filter(Boolean);
+  const country = $('country').value;
   try {
-    await api('/admin/proxies', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(list) });
-    say('Saved (applies within about a minute)');
+    const state = await api('/admin/proxies', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ proxies: list, country }) });
+    writeCache({ proxies: list, country: validCode(state?.country?.code) ? state.country.code : country });
+    say('Saved' + (country ? ' for ' + names.of(country) : '') + ' (applies within about a minute)');
   } catch {
     say('Not saved. Check the IP:Port format, the ' + MAX + '-line limit and the KV binding.');
   }
@@ -411,9 +466,9 @@ $('country').onchange = async () => {
   results = [];
   render();
   $('bar').value = 0;
-  $('flag').hidden = !cc;
-  if (!cc) return;
-  $('flag').src = 'https://flagcdn.com/w80/' + cc.toLowerCase() + '.png';
+  showCountry(cc);
+  const savingCountry = saveCountry(cc);
+  if (!cc) { await savingCountry; return; }
   say('Fetching list...');
   try {
     const list = await api('/admin/list?cc=' + cc);
@@ -440,9 +495,29 @@ $('country').onchange = async () => {
   }
 };
 
-api('/admin/proxies').then((list) => {
-  if (!run) $('proxies').value = list.join(NL);
-}).catch(() => say('Could not load the saved list'));
+const cached = readCache();
+const cachedCc = validCode(cached.country) ? cached.country : '';
+const cachedFresh = cachedCc !== '' || cached.country === '' ? Date.now() - Number(cached.savedAt) < CACHE_TTL : false;
+if (cachedFresh) {
+  const list = Array.isArray(cached.proxies) ? cached.proxies.filter((a) => typeof a === 'string') : null;
+  if (list) $('proxies').value = list.join(NL);
+  showCountry(cachedCc);
+  if (cachedCc) say('Saved country: ' + countryLabel(cachedCc));
+}
+
+api('/admin/state').then((server) => {
+  if (run) return;
+  const serverCc = validCode(server.country?.code) ? server.country.code : '';
+  const serverProxies = Array.isArray(server.proxies) ? server.proxies : [];
+  if (cachedFresh) return;
+  $('proxies').value = serverProxies.join(NL);
+  showCountry(serverCc);
+  if (serverCc) say('Saved country: ' + countryLabel(serverCc));
+  else if (server.kv === false) say('KV binding is missing: nothing can be saved');
+  if (server.kv !== false) writeCache({ country: serverCc, proxies: serverProxies });
+}).catch(() => {
+  if (!run && !cachedFresh) say('Could not load the saved state');
+});
 </script></body></html>`;
 
 const admin = async (request, { pathname, searchParams }, env) => {
@@ -451,17 +526,41 @@ const admin = async (request, { pathname, searchParams }, env) => {
   const fail = (status) => new Response(null, { status });
 
   if (pathname === '/admin/proxies') {
-    if (request.method === 'GET') return json(await savedProxies(env));
+    if (request.method === 'GET') return json(await savedProxies(env, false));
     if (request.method !== 'POST' || !request.headers.get('content-type')?.startsWith('application/json')) return fail(405);
     if (!env.KV) return fail(503);
-    const list = await request.json().catch(() => null);
+    const body = await request.json().catch(() => null);
+    const list = Array.isArray(body) ? body : body?.proxies;
+    const raw = Array.isArray(body) ? undefined : body?.country;
+    const cc = typeof raw === 'string' ? raw.toUpperCase() : raw;
     if (!Array.isArray(list) || !list.length || list.length > MAX_PROXIES || !list.every((a) => typeof a === 'string' && ADDRESS.test(a))) return fail(400);
+    if (cc !== undefined && cc !== '' && !validCountry(cc)) return fail(400);
     await env.KV.put(KV_KEY, JSON.stringify(list));
-    return json(list);
+    if (cc === '') await env.KV.delete(KV_COUNTRY_KEY);
+    else if (cc) await env.KV.put(KV_COUNTRY_KEY, cc);
+    return json({ proxies: list, country: cc === undefined ? await savedCountry(env) : countryInfo(cc) });
+  }
+  if (pathname === '/admin/country') {
+    if (request.method === 'POST') {
+      if (!request.headers.get('content-type')?.startsWith('application/json')) return fail(405);
+      if (!env.KV) return fail(503);
+      const body = await request.json().catch(() => null);
+      const cc = typeof body?.country === 'string' ? body.country.toUpperCase() : null;
+      if (cc === null || (cc !== '' && !validCountry(cc))) return fail(400);
+      if (cc) await env.KV.put(KV_COUNTRY_KEY, cc);
+      else await env.KV.delete(KV_COUNTRY_KEY);
+      return json(countryInfo(cc));
+    }
+    if (request.method !== 'GET') return fail(405);
+    return json(await savedCountry(env));
   }
   if (request.method !== 'GET') return fail(405);
   if (pathname === '/admin') {
     return new Response(ADMIN_HTML, { headers: { 'content-type': HTML_TYPE, ...noStore } });
+  }
+  if (pathname === '/admin/state') {
+    const [proxies, country] = await Promise.all([savedProxies(env, false), savedCountry(env)]);
+    return json({ proxies, country, kv: !!env.KV });
   }
   if (pathname === '/admin/list') {
     const cc = searchParams.get('cc')?.toUpperCase();
