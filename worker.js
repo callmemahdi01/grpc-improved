@@ -36,10 +36,23 @@ const confPage = (host) => {
   const link = `vless://${UUID}@${host}:443?${query}#Worker-gRPC`.replace(/&/g, '&amp;');
   return `<!DOCTYPE html>
 <html lang="fa" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>کانفیگ</title>
-<style>:root{color-scheme:light dark}body{max-width:35em;margin:2em auto;padding:0 1em;font-family:Tahoma,sans-serif}textarea{box-sizing:border-box;width:100%;direction:ltr}button{padding:.6em 1.5em;font:inherit}</style>
-</head><body><h1>کانفیگ VLESS gRPC</h1>
+<style>
+:root{color-scheme:light;--bg:#f5f6f8;--card:#fff;--text:#0f172a;--muted:#64748b;--border:#e2e8f0;--accent:#2563eb;--accent-h:#1d4ed8;--ring:rgba(37,99,235,.22)}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:grid;place-items:center;padding:1.25rem;background:radial-gradient(900px 360px at 50% -10%,#e6eefc,transparent),var(--bg);color:var(--text);font-family:system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif}
+main{width:min(100%,34rem);padding:1.5rem;background:var(--card);border:1px solid rgba(15,23,42,.07);border-radius:1rem;box-shadow:0 1px 2px rgba(16,24,40,.04),0 16px 40px -24px rgba(16,24,40,.25)}
+h1{margin:0 0 1rem;font-size:1.15rem;font-weight:650;letter-spacing:-.01em}
+textarea{display:block;width:100%;min-height:9.5rem;margin-bottom:.9rem;padding:.8rem .9rem;resize:vertical;border:1px solid var(--border);border-radius:.75rem;background:#f8fafc;color:inherit;font:13px/1.6 ui-monospace,SFMono-Regular,Consolas,monospace}
+textarea:focus{outline:none;border-color:var(--accent);background:#fff;box-shadow:0 0 0 3px var(--ring)}
+.row{display:flex;align-items:center;gap:.75rem}
+button{padding:.65rem 1.25rem;border:0;border-radius:.7rem;background:var(--accent);color:#fff;font:inherit;font-weight:600;cursor:pointer;transition:background .15s,transform .05s}
+button:hover{background:var(--accent-h)}button:active{transform:translateY(1px)}
+button:focus-visible{outline:none;box-shadow:0 0 0 3px var(--ring)}
+#status{font-size:.85rem;color:var(--muted)}
+</style>
+</head><body><main><h1>کانفیگ VLESS gRPC</h1>
 <textarea id="link" rows="7" readonly aria-label="کانفیگ">${link}</textarea>
-<button id="copy" type="button">کپی کانفیگ</button> <span id="status" role="status"></span>
+<div class="row"><button id="copy" type="button">کپی کانفیگ</button><span id="status" role="status" aria-live="polite"></span></div>
 <script>
 document.getElementById('copy').onclick = async () => {
   const link = document.getElementById('link');
@@ -52,7 +65,7 @@ document.getElementById('copy').onclick = async () => {
     status.textContent = 'متن را دستی کپی کنید';
   }
 };
-</script></body></html>`;
+</script></main></body></html>`;
 };
 
 const USER_ID = Uint8Array.from(UUID.replace(/-/g, '').match(/../g), (h) => parseInt(h, 16));
@@ -348,48 +361,85 @@ const PROXY_LIST_URL = 'https://raw.githubusercontent.com/NiREvil/vless/main/sub
 const ADDRESS = /^((?:\d{1,3}\.){3}\d{1,3}):(\d{1,5})$/;
 
 const ADMIN_HTML = `<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Admin</title>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Proxy Admin</title>
 <style>
-:root{color-scheme:light;--bg:#f1f5f9;--card:#fff;--line:#cbd5e1;--accent:#2563eb}
+:root{color-scheme:light;--bg:#f5f6f8;--card:#fff;--text:#0f172a;--muted:#64748b;--faint:#94a3b8;--border:#e2e8f0;--border-2:#cbd5e1;--field:#f8fafc;--accent:#2563eb;--accent-h:#1d4ed8;--ring:rgba(37,99,235,.22);--ok:#16a34a;--bad:#dc2626}
 *{box-sizing:border-box}
-body{max-width:42em;margin:0 auto;padding:1em;background:var(--bg);font-family:system-ui,sans-serif}
-section{background:var(--card);border:1px solid var(--line);border-radius:1em;padding:1em;margin-bottom:1em}
-h1{font-size:1.4em}h2{font-size:1em;margin-top:0}
-.row{display:flex;gap:.75em;align-items:center}
-select,textarea,button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:.6em;padding:.6em}
-select{flex:1}textarea{width:100%;font-family:monospace}
-button{background:var(--accent);border-color:var(--accent);color:#fff;cursor:pointer}
-progress{width:100%;accent-color:var(--accent)}
-#flag{width:40px;border-radius:4px}
-table{width:100%;border-collapse:collapse}td,th{padding:.5em;border-bottom:1px solid var(--line);text-align:start}
-td:nth-child(2){font-family:monospace}
-.fast{color:#16a34a}.mid{color:#ca8a04}.slow{color:#ea580c}
+body{margin:0;padding:2.5rem 1rem 3rem;background:radial-gradient(900px 360px at 50% -10%,#e6eefc,transparent),var(--bg);color:var(--text);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;font-size:15px;line-height:1.5}
+main{width:min(100%,40rem);margin:0 auto;display:grid;gap:1rem}
+header{padding:0 .25rem}
+header h1{margin:0;font-size:1.2rem;font-weight:650;letter-spacing:-.02em}
+.card{background:var(--card);border:1px solid rgba(15,23,42,.07);border-radius:1rem;padding:1.25rem;box-shadow:0 1px 2px rgba(16,24,40,.04),0 14px 34px -24px rgba(16,24,40,.28)}
+label,.card-title,.card-head h2{display:block;margin:0 0 .55rem;font-size:.78rem;font-weight:600;color:var(--muted);letter-spacing:.03em;text-transform:uppercase}
+.card-head{display:flex;align-items:center;justify-content:space-between;gap:1rem;margin-bottom:.55rem}
+.card-head h2{margin:0}
+.country-row{display:flex;align-items:center;gap:.65rem}
+#flag{width:30px;height:22px;object-fit:cover;border-radius:6px;border:1px solid var(--border);flex:none}
+select,textarea{font:inherit;color:var(--text);background:var(--field);border:1px solid var(--border);border-radius:.75rem;transition:border-color .15s,box-shadow .15s,background-color .15s}
+select{flex:1;min-width:0;appearance:none;padding:.65rem 2.4rem .65rem .9rem;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%2364748b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right .85rem center;cursor:pointer}
+textarea{display:block;width:100%;min-height:11.5rem;padding:.8rem .9rem;resize:vertical;font:13px/1.65 ui-monospace,SFMono-Regular,Consolas,monospace}
+select:hover,textarea:hover{border-color:var(--border-2)}
+select:focus,textarea:focus{outline:none;border-color:var(--accent);background-color:#fff;box-shadow:0 0 0 3px var(--ring)}
+.meter{margin-top:1rem}
+progress{display:block;width:100%;height:6px;border:0;border-radius:999px;overflow:hidden;background:#e2e8f0;appearance:none}
+progress::-webkit-progress-bar{background:#e2e8f0;border-radius:999px}
+progress::-webkit-progress-value{background:var(--accent);border-radius:999px;transition:width .2s ease}
+progress::-moz-progress-bar{background:var(--accent);border-radius:999px}
+#status{margin:.65rem 0 0;min-height:1.25rem;font-size:.85rem;color:var(--muted)}
+#status[data-tone=ok]{color:var(--ok)}
+#status[data-tone=bad]{color:var(--bad)}
+button{font:inherit;font-size:.875rem;font-weight:600;padding:.5rem 1.1rem;border:0;border-radius:.65rem;background:var(--accent);color:#fff;cursor:pointer;transition:background .15s,opacity .15s,transform .05s}
+button:hover{background:var(--accent-h)}
+button:active{transform:translateY(1px)}
+button:focus-visible{outline:none;box-shadow:0 0 0 3px var(--ring)}
+button:disabled{opacity:.6;cursor:default;transform:none}
+table{width:100%;border-collapse:collapse;font-size:.875rem}
+th{padding:0 .5rem .5rem;font-size:.72rem;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:var(--faint);text-align:left;border-bottom:1px solid var(--border)}
+td{padding:.6rem .5rem;border-bottom:1px solid #f1f5f9}
+tbody tr:last-child td{border-bottom:0}
+th:last-child,td:last-child{text-align:right}
+th:first-child,td:first-child{width:3rem;padding-left:0;color:var(--faint)}
+td:nth-child(2){font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.82rem}
+.ping{display:inline-block;padding:.12rem .5rem;border-radius:999px;font-size:.78rem;font-weight:600;font-variant-numeric:tabular-nums}
+.ping.fast{color:#15803d;background:#dcfce7}.ping.mid{color:#b45309;background:#fef3c7}.ping.slow{color:#c2410c;background:#ffedd5}
+[hidden]{display:none!important}
+@media (max-width:480px){body{padding:1.25rem .75rem 2rem}.card{padding:1rem}}
 </style>
-</head><body><section>
-<div class="row"><img id="flag" alt="" hidden><select id="country" aria-label="Country"><option value="">Select country</option></select></div>
-<p id="status" role="status"></p>
-<progress id="bar" value="0" max="1" aria-label="Test progress"></progress>
+</head><body><main>
+<header><h1>Proxy Admin</h1></header>
+<section class="card">
+<label for="country">Country</label>
+<div class="country-row"><img id="flag" alt="" hidden><select id="country"><option value="">Select country</option></select></div>
+<div class="meter" id="meter" hidden><progress id="bar" value="0" max="1" aria-label="Test progress"></progress></div>
+<p id="status" role="status" aria-live="polite"></p>
 </section>
-<section>
-<h2>Proxy IP (best to worst)</h2>
-<textarea id="proxies" rows="10" aria-label="Proxy IP"></textarea>
-<button id="save" type="button">Save</button>
+<section class="card">
+<div class="card-head"><h2 id="proxies-label">Proxy IPs</h2><button id="save" type="button">Save</button></div>
+<textarea id="proxies" rows="8" spellcheck="false" autocapitalize="off" autocomplete="off" aria-labelledby="proxies-label" placeholder="IP:Port — one per line"></textarea>
 </section>
-<section>
-<h2>Test results</h2>
-<table><thead><tr><th>Rank</th><th>IP:Port</th><th>Ping</th></tr></thead><tbody id="rows"></tbody></table>
+<section class="card" id="results" hidden>
+<h2 class="card-title">Test results</h2>
+<table><thead><tr><th>#</th><th>IP:Port</th><th>Ping</th></tr></thead><tbody id="rows"></tbody></table>
 </section>
+</main>
 <script>
 const MAX = 10;
 const NL = String.fromCharCode(10);
 const $ = (id) => document.getElementById(id);
 const names = new Intl.DisplayNames(['en'], { type: 'region' });
-const emoji = (c) => String.fromCodePoint(...Array.from(c, (x) => 127397 + x.charCodeAt(0)));
 const codes = 'AE AF AR AT AU BE BG BH BR CA CH CL CN CO CZ DE DK EG ES FI FR GB GE GR HK HR HU ID IE IL IN IQ IR IS IT JP KE KR KW KZ LB MX MY NG NL NO NZ OM PE PH PK PL PT QA RO RS RU SA SE SG TH TR TW UA US VN ZA'.split(' ');
-codes.sort((a, b) => names.of(a).localeCompare(names.of(b), 'en')).forEach((c) => $('country').add(new Option(emoji(c) + ' ' + names.of(c), c)));
+codes.sort((a, b) => names.of(a).localeCompare(names.of(b), 'en')).forEach((c) => $('country').add(new Option(names.of(c), c)));
 let results = [], run = 0;
 
-const say = (text) => { $('status').textContent = text; };
+const say = (text = '', tone = '') => {
+  $('status').textContent = text;
+  $('status').dataset.tone = tone;
+};
+
+const meter = (show, value = 0) => {
+  $('meter').hidden = !show;
+  $('bar').value = value;
+};
 
 const api = async (path, options) => {
   const res = await fetch(path, options);
@@ -406,10 +456,10 @@ const readCache = () => {
     return state && typeof state === 'object' ? state : {};
   } catch { return {}; }
 };
-const writeCache = (state) => {
-  try { localStorage.setItem(CACHE_KEY, JSON.stringify({ ...state, savedAt: Date.now() })); } catch {}
+const writeCache = (state, pending) => {
+  try { localStorage.setItem(CACHE_KEY, JSON.stringify({ ...state, savedAt: Date.now(), pending })); } catch {}
 };
-const countryLabel = (cc) => emoji(cc) + ' ' + names.of(cc);
+const cachedList = (state) => Array.isArray(state.proxies) ? state.proxies.filter((a) => typeof a === 'string') : [];
 
 const showCountry = (cc) => {
   if (!validCode(cc)) {
@@ -418,7 +468,7 @@ const showCountry = (cc) => {
     $('flag').removeAttribute('src');
     return;
   }
-  if (!$('country').querySelector('option[value="' + cc + '"]')) $('country').add(new Option(emoji(cc) + ' ' + names.of(cc), cc));
+  if (!$('country').querySelector('option[value="' + cc + '"]')) $('country').add(new Option(names.of(cc), cc));
   $('country').value = cc;
   $('flag').src = 'https://flagcdn.com/w80/' + cc.toLowerCase() + '.png';
   $('flag').alt = names.of(cc);
@@ -428,7 +478,7 @@ const showCountry = (cc) => {
 const saveCountry = async (country) => {
   try {
     const saved = await api('/admin/country', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ country }) });
-    writeCache({ country: validCode(saved.code) ? saved.code : '', proxies: $('proxies').value.split(NL).map((s) => s.trim()).filter(Boolean) });
+    writeCache({ country: validCode(saved.code) ? saved.code : '', proxies: $('proxies').value.split(NL).map((s) => s.trim()).filter(Boolean) }, true);
     return saved;
   } catch { return null; }
 };
@@ -436,24 +486,30 @@ const saveCountry = async (country) => {
 const save = async () => {
   const list = $('proxies').value.split(NL).map((s) => s.trim()).filter(Boolean);
   const country = $('country').value;
+  $('save').disabled = true;
   try {
     const state = await api('/admin/proxies', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ proxies: list, country }) });
-    writeCache({ proxies: list, country: validCode(state?.country?.code) ? state.country.code : country });
-    say('Saved' + (country ? ' for ' + names.of(country) : '') + ' (applies within about a minute)');
+    writeCache({ proxies: list, country: validCode(state?.country?.code) ? state.country.code : country }, true);
+    say('Saved', 'ok');
   } catch {
-    say('Not saved. Check the IP:Port format, the ' + MAX + '-line limit and the KV binding.');
+    say("Couldn't save. Check the IP:Port list and KV binding.", 'bad');
+  } finally {
+    $('save').disabled = false;
   }
 };
 
 const render = () => {
   results.sort((a, b) => a.ping - b.ping);
+  $('results').hidden = !results.length;
   $('rows').replaceChildren(...results.map((r, i) => {
     const tr = document.createElement('tr');
     tr.insertCell().textContent = i + 1;
     tr.insertCell().textContent = r.address;
     const cell = tr.insertCell();
-    cell.textContent = r.ping + ' ms';
-    cell.className = r.ping < 100 ? 'fast' : r.ping < 250 ? 'mid' : 'slow';
+    const pill = document.createElement('span');
+    pill.className = 'ping ' + (r.ping < 100 ? 'fast' : r.ping < 250 ? 'mid' : 'slow');
+    pill.textContent = r.ping + ' ms';
+    cell.append(pill);
     return tr;
   }));
 };
@@ -465,13 +521,24 @@ $('country').onchange = async () => {
   const cc = $('country').value;
   results = [];
   render();
-  $('bar').value = 0;
   showCountry(cc);
   const savingCountry = saveCountry(cc);
-  if (!cc) { await savingCountry; return; }
-  say('Fetching list...');
+  if (!cc) {
+    meter(false);
+    say();
+    await savingCountry;
+    return;
+  }
+  meter(true, 0);
+  say('Loading…');
   try {
     const list = await api('/admin/list?cc=' + cc);
+    if (id !== run) return;
+    if (!list.length) {
+      meter(false);
+      say('No proxies listed for this country', 'bad');
+      return;
+    }
     let next = 0, done = 0;
     await Promise.all(Array.from({ length: 10 }, async () => {
       while (next < list.length && id === run) {
@@ -483,40 +550,43 @@ $('country').onchange = async () => {
           render();
         }
         $('bar').value = ++done / list.length;
-        say(done + ' / ' + list.length + ' - working: ' + results.length);
+        say(done + ' / ' + list.length + ' tested · ' + results.length + ' working');
       }
     }));
     if (id !== run) return;
-    if (!results.length) return say('No working IP found. The previous list was kept.');
+    meter(false);
+    if (!results.length) return say('No working IP found. Previous list kept.', 'bad');
     $('proxies').value = results.slice(0, MAX).map((r) => r.address).join(NL);
     await save();
   } catch {
-    if (id === run) say('No list is available for this country');
+    if (id !== run) return;
+    meter(false);
+    say("Couldn't load this country's list", 'bad');
   }
 };
 
 const cached = readCache();
 const cachedCc = validCode(cached.country) ? cached.country : '';
-const cachedFresh = cachedCc !== '' || cached.country === '' ? Date.now() - Number(cached.savedAt) < CACHE_TTL : false;
-if (cachedFresh) {
-  const list = Array.isArray(cached.proxies) ? cached.proxies.filter((a) => typeof a === 'string') : null;
-  if (list) $('proxies').value = list.join(NL);
+const pending = cached.pending === true && Date.now() - Number(cached.savedAt) < CACHE_TTL;
+if (typeof cached.pending === 'boolean') {
+  $('proxies').value = cachedList(cached).join(NL);
   showCountry(cachedCc);
-  if (cachedCc) say('Saved country: ' + countryLabel(cachedCc));
 }
 
 api('/admin/state').then((server) => {
   if (run) return;
   const serverCc = validCode(server.country?.code) ? server.country.code : '';
   const serverProxies = Array.isArray(server.proxies) ? server.proxies : [];
-  if (cachedFresh) return;
+  if (pending) {
+    if (serverCc === cachedCc && serverProxies.join(NL) === cachedList(cached).join(NL)) writeCache({ country: serverCc, proxies: serverProxies }, false);
+    return;
+  }
   $('proxies').value = serverProxies.join(NL);
   showCountry(serverCc);
-  if (serverCc) say('Saved country: ' + countryLabel(serverCc));
-  else if (server.kv === false) say('KV binding is missing: nothing can be saved');
-  if (server.kv !== false) writeCache({ country: serverCc, proxies: serverProxies });
+  if (server.kv === false) say('KV binding is missing — saving is disabled', 'bad');
+  else writeCache({ country: serverCc, proxies: serverProxies }, false);
 }).catch(() => {
-  if (!run && !cachedFresh) say('Could not load the saved state');
+  if (!run && typeof cached.pending !== 'boolean') say("Couldn't load saved settings", 'bad');
 });
 </script></body></html>`;
 
