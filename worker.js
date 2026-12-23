@@ -12,6 +12,8 @@ const PROXY_IPS = [
 ];
 const NAT64_PREFIXES = ['2a00:1098:2b::', '2a01:4f8:c2c:123f:64::', '2a01:4f9:c010:3f02:64::'];
 const CONNECT_TIMEOUT_MS = 3000;
+const KV_KEY = 'proxy_ips';
+const MAX_PROXIES = 10;
 const MAX_REPLAY = 1 << 16;
 const MAX_FRAME = 1 << 20;
 const READ_SIZE = 1 << 16;
@@ -161,9 +163,12 @@ const toNat64 = (prefix, ip) => {
   return `[${prefix}${hex.slice(0, 4)}:${hex.slice(4)}]`;
 };
 
-const buildRoutes = async () => [
+const savedProxies = async (env) =>
+  (await env.KV?.get(KV_KEY, { type: 'json', cacheTtl: 60 }).catch(() => null)) ?? PROXY_IPS;
+
+const buildRoutes = async (env) => [
   (host, port) => open(host, port),
-  ...PROXY_IPS.map((address) => {
+  ...(await savedProxies(env)).map((address) => {
     const [ip, port] = address.split(':');
     return () => open(ip, Number(port));
   }),
@@ -172,7 +177,7 @@ const buildRoutes = async () => [
 
 const goodRoutes = new Map();
 
-const tunnel = async (request, writable, isWeb) => {
+const tunnel = async (request, writable, isWeb, env) => {
   const out = writable.getWriter();
   const reader = request.body.getReader();
   let socket, writer, downlink, closed = false, ended = false, first = 0, route = 0, tries = 0;
@@ -181,7 +186,7 @@ const tunnel = async (request, writable, isWeb) => {
   let queue = Promise.resolve();
 
   const expand = async () => {
-    routes = await buildRoutes();
+    routes = await buildRoutes(env);
     expanded = true;
   };
 
@@ -321,24 +326,176 @@ const tunnel = async (request, writable, isWeb) => {
   }
 };
 
+const PING_TIMEOUT_MS = 2000;
+const PROXY_LIST_URL = 'https://raw.githubusercontent.com/NiREvil/vless/main/sub/country_proxies/';
+const ADDRESS = /^((?:\d{1,3}\.){3}\d{1,3}):(\d{1,5})$/;
+
 const ADMIN_HTML = `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Admin</title>
-<style>:root{color-scheme:light}html,body{margin:0;min-height:100%;background:#f1f5f9;color:#0f172a;font-family:system-ui,sans-serif}</style>
-</head><body></body></html>`;
+<style>
+:root{color-scheme:light;--bg:#f1f5f9;--card:#fff;--line:#cbd5e1;--accent:#2563eb}
+*{box-sizing:border-box}
+body{max-width:42em;margin:0 auto;padding:1em;background:var(--bg);font-family:system-ui,sans-serif}
+section{background:var(--card);border:1px solid var(--line);border-radius:1em;padding:1em;margin-bottom:1em}
+h1{font-size:1.4em}h2{font-size:1em;margin-top:0}
+.row{display:flex;gap:.75em;align-items:center}
+select,textarea,button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:.6em;padding:.6em}
+select{flex:1}textarea{width:100%;font-family:monospace}
+button{background:var(--accent);border-color:var(--accent);color:#fff;cursor:pointer}
+progress{width:100%;accent-color:var(--accent)}
+#flag{width:40px;border-radius:4px}
+table{width:100%;border-collapse:collapse}td,th{padding:.5em;border-bottom:1px solid var(--line);text-align:start}
+td:nth-child(2){font-family:monospace}
+.fast{color:#16a34a}.mid{color:#ca8a04}.slow{color:#ea580c}
+</style>
+</head><body><section>
+<div class="row"><img id="flag" alt="" hidden><select id="country" aria-label="Country"><option value="">Select country</option></select></div>
+<p id="status" role="status"></p>
+<progress id="bar" value="0" max="1" aria-label="Test progress"></progress>
+</section>
+<section>
+<h2>Proxy IP (best to worst)</h2>
+<textarea id="proxies" rows="10" aria-label="Proxy IP"></textarea>
+<button id="save" type="button">Save</button>
+</section>
+<section>
+<h2>Test results</h2>
+<table><thead><tr><th>Rank</th><th>IP:Port</th><th>Ping</th></tr></thead><tbody id="rows"></tbody></table>
+</section>
+<script>
+const MAX = 10;
+const NL = String.fromCharCode(10);
+const $ = (id) => document.getElementById(id);
+const names = new Intl.DisplayNames(['en'], { type: 'region' });
+const emoji = (c) => String.fromCodePoint(...Array.from(c, (x) => 127397 + x.charCodeAt(0)));
+const codes = 'AE AF AR AT AU BE BG BH BR CA CH CL CN CO CZ DE DK EG ES FI FR GB GE GR HK HR HU ID IE IL IN IQ IR IS IT JP KE KR KW KZ LB MX MY NG NL NO NZ OM PE PH PK PL PT QA RO RS RU SA SE SG TH TR TW UA US VN ZA'.split(' ');
+codes.sort((a, b) => names.of(a).localeCompare(names.of(b), 'en')).forEach((c) => $('country').add(new Option(emoji(c) + ' ' + names.of(c), c)));
+let results = [], run = 0;
 
-const admin = (request, { pathname }) => {
-  if (request.method !== 'GET') return new Response(null, { status: 405 });
-  if (pathname !== '/admin') return new Response(null, { status: 404 });
-  return new Response(ADMIN_HTML, {
-    headers: { 'content-type': HTML_TYPE, 'cache-control': 'no-store' },
-  });
+const say = (text) => { $('status').textContent = text; };
+
+const api = async (path, options) => {
+  const res = await fetch(path, options);
+  if (!res.ok) throw new Error(res.status);
+  return res.json();
+};
+
+const save = async () => {
+  const list = $('proxies').value.split(NL).map((s) => s.trim()).filter(Boolean);
+  try {
+    await api('/admin/proxies', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(list) });
+    say('Saved (applies within about a minute)');
+  } catch {
+    say('Not saved. Check the IP:Port format, the ' + MAX + '-line limit and the KV binding.');
+  }
+};
+
+const render = () => {
+  results.sort((a, b) => a.ping - b.ping);
+  $('rows').replaceChildren(...results.map((r, i) => {
+    const tr = document.createElement('tr');
+    tr.insertCell().textContent = i + 1;
+    tr.insertCell().textContent = r.address;
+    const cell = tr.insertCell();
+    cell.textContent = r.ping + ' ms';
+    cell.className = r.ping < 100 ? 'fast' : r.ping < 250 ? 'mid' : 'slow';
+    return tr;
+  }));
+};
+
+$('save').onclick = save;
+
+$('country').onchange = async () => {
+  const id = ++run;
+  const cc = $('country').value;
+  results = [];
+  render();
+  $('bar').value = 0;
+  $('flag').hidden = !cc;
+  if (!cc) return;
+  $('flag').src = 'https://flagcdn.com/w80/' + cc.toLowerCase() + '.png';
+  say('Fetching list...');
+  try {
+    const list = await api('/admin/list?cc=' + cc);
+    let next = 0, done = 0;
+    await Promise.all(Array.from({ length: 10 }, async () => {
+      while (next < list.length && id === run) {
+        const address = list[next++];
+        const ping = await api('/admin/ping?address=' + address).catch(() => null);
+        if (id !== run) return;
+        if (ping !== null) {
+          results.push({ address, ping });
+          render();
+        }
+        $('bar').value = ++done / list.length;
+        say(done + ' / ' + list.length + ' - working: ' + results.length);
+      }
+    }));
+    if (id !== run) return;
+    if (!results.length) return say('No working IP found. The previous list was kept.');
+    $('proxies').value = results.slice(0, MAX).map((r) => r.address).join(NL);
+    await save();
+  } catch {
+    if (id === run) say('No list is available for this country');
+  }
+};
+
+api('/admin/proxies').then((list) => {
+  if (!run) $('proxies').value = list.join(NL);
+}).catch(() => say('Could not load the saved list'));
+</script></body></html>`;
+
+const admin = async (request, { pathname, searchParams }, env) => {
+  const noStore = { 'cache-control': 'no-store' };
+  const json = (data) => Response.json(data, { headers: noStore });
+  const fail = (status) => new Response(null, { status });
+
+  if (pathname === '/admin/proxies') {
+    if (request.method === 'GET') return json(await savedProxies(env));
+    if (request.method !== 'POST' || !request.headers.get('content-type')?.startsWith('application/json')) return fail(405);
+    if (!env.KV) return fail(503);
+    const list = await request.json().catch(() => null);
+    if (!Array.isArray(list) || !list.length || list.length > MAX_PROXIES || !list.every((a) => typeof a === 'string' && ADDRESS.test(a))) return fail(400);
+    await env.KV.put(KV_KEY, JSON.stringify(list));
+    return json(list);
+  }
+  if (request.method !== 'GET') return fail(405);
+  if (pathname === '/admin') {
+    return new Response(ADMIN_HTML, { headers: { 'content-type': HTML_TYPE, ...noStore } });
+  }
+  if (pathname === '/admin/list') {
+    const cc = searchParams.get('cc')?.toUpperCase();
+    if (!/^[A-Z]{2}$/.test(cc)) return fail(400);
+    const res = await fetch(`${PROXY_LIST_URL}${cc}.txt`, { cf: { cacheEverything: true, cacheTtl: 300 } });
+    if (!res.ok) return fail(res.status);
+    const list = (await res.text()).split('\n').flatMap((line) => {
+      const [ip, port = '443'] = line.trim().split(/[:\s]+/);
+      const address = `${ip}:${port}`;
+      return ADDRESS.test(address) ? [address] : [];
+    });
+    return json([...new Set(list)]);
+  }
+  if (pathname === '/admin/ping') {
+    const match = searchParams.get('address')?.match(ADDRESS);
+    if (!match) return fail(400);
+    const start = Date.now();
+    try {
+      const socket = await open(match[1], Number(match[2]), PING_TIMEOUT_MS);
+      const ping = Date.now() - start;
+      socket.close().catch(() => {});
+      return json(ping);
+    } catch {
+      return json(null);
+    }
+  }
+  return fail(404);
 };
 
 export default {
-  fetch(request, ctx) {
+  fetch(request, env, ctx) {
     const url = new URL(request.url);
     const { pathname, hostname } = url;
-    if (pathname === '/admin' || pathname.startsWith('/admin/')) return admin(request, url);
+    if (pathname === '/admin' || pathname.startsWith('/admin/')) return admin(request, url, env);
     if (request.method === 'GET') {
       if (pathname === '/') {
         return new Response(NGINX_HTML, { headers: { 'content-type': HTML_TYPE, 'cache-control': 'public, max-age=86400' } });
@@ -352,7 +509,7 @@ export default {
       return new Response(null, { status: 404 });
     }
     const { readable, writable } = new IdentityTransformStream();
-    ctx.waitUntil(tunnel(request, writable, type.startsWith('application/grpc-web')));
+    ctx.waitUntil(tunnel(request, writable, type.startsWith('application/grpc-web'), env));
     return new Response(readable, { headers: { 'content-type': type, 'cache-control': 'no-store' } });
   },
 };
