@@ -39,7 +39,8 @@ const MAX_PROXIES = 10;
 const MAX_REPLAY = 1 << 16;
 const MAX_FRAME = 1 << 20;
 const READ_SIZE = 1 << 16;
-const CONFIG_TTL_MS = 60000;
+const CONFIG_TTL_MS = 600000;
+const RETRY_TTL_MS = 30000;
 const DNS_TTL_MS = 300000;
 const PROXY_LIST_URL = 'https://raw.githubusercontent.com/NiREvil/vless/main/sub/country_proxies/';
 const ADDRESS = /^((?:\d{1,3}\.){3}\d{1,3}):(\d{1,5})$/;
@@ -208,16 +209,25 @@ const isAd = (host) => {
 const kvCache = (key, fallback, parse = (value) => value) => {
   let value;
   let expires = 0;
-  const set = (raw) => {
+  const keep = (raw, until) => {
     value = parse(raw ?? fallback);
-    expires = Date.now() + CONFIG_TTL_MS;
+    expires = until;
   };
-  const load = async (env) => {
+  const set = (origin, raw) => {
+    keep(raw, Date.now() + CONFIG_TTL_MS);
+    return caches.default.put(`${origin}/__config/${key}`, Response.json({ raw, until: expires }, {
+      headers: { 'cache-control': `max-age=${CONFIG_TTL_MS / 1000}` },
+    })).catch(noop);
+  };
+  const load = async (env, origin) => {
     if (Date.now() < expires) return value;
     try {
-      set(await env.KV?.get(key, { type: 'json', cacheTtl: 60 }));
+      const hit = await caches.default.match(`${origin}/__config/${key}`).then((res) => res?.json()).catch(() => null);
+      if (hit && Date.now() < hit.until) keep(hit.raw, hit.until);
+      else await set(origin, (await env.KV?.get(key, { type: 'json' })) ?? null);
     } catch {
       value ??= parse(fallback);
+      expires = Date.now() + RETRY_TTL_MS;
     }
     return value;
   };
@@ -236,7 +246,7 @@ const dialRoute = async (route, host, port) => {
   return open(ip, Number(proxyPort));
 };
 
-const tunnel = async (request, writable, isWeb, env) => {
+const tunnel = async (request, writable, isWeb, env, origin) => {
   const out = writable.getWriter();
   const reader = request.body.getReader();
   let socket, writer, downlink, cacheKey;
@@ -252,7 +262,7 @@ const tunnel = async (request, writable, isWeb, env) => {
   let queue = Promise.resolve();
 
   const expand = async () => {
-    routes = ['', ...(await proxyStore.load(env)), ...NAT64_PREFIXES];
+    routes = ['', ...(await proxyStore.load(env, origin)), ...NAT64_PREFIXES];
     expanded = true;
   };
 
@@ -336,8 +346,8 @@ const tunnel = async (request, writable, isWeb, env) => {
     const header = parseHeader(data);
     if (!header || header.cmd !== 1) throw new Error('bad request');
     const { host, port, offset } = header;
-    if (isAd(host) && await adStore.load(env)) return shutdown();
-    const rule = matchRule(host, await ruleStore.load(env));
+    if (isAd(host) && await adStore.load(env, origin)) return shutdown();
+    const rule = matchRule(host, await ruleStore.load(env, origin));
     cacheKey = `${rule ? 'rule' : 'default'}|${host}:${port}`;
     const known = goodRoutes.get(cacheKey);
     if (rule) {
@@ -751,7 +761,7 @@ const validProxies = (list) => Array.isArray(list) && list.length <= MAX_PROXIES
 const validRule = (rule) => parsePatterns(rule?.pattern) && (rule.country === '' || (typeof rule.country === 'string' && validCountry(rule.country))) && validProxies(rule.proxies) && rule.proxies.length > 0;
 const putCountry = (env, code) => (code ? env.KV.put(KV_COUNTRY_KEY, code) : env.KV.delete(KV_COUNTRY_KEY));
 
-const admin = async (request, { pathname, searchParams }, env) => {
+const admin = async (request, { pathname, searchParams, origin }, env) => {
   const { method } = request;
 
   if (pathname === '/admin/proxies') {
@@ -767,7 +777,7 @@ const admin = async (request, { pathname, searchParams }, env) => {
     if (code !== undefined && code !== '' && !(typeof code === 'string' && validCountry(code))) return status(400);
     if (list.length) await env.KV.put(KV_KEY, JSON.stringify(list));
     else await env.KV.delete(KV_KEY);
-    proxyStore.set(list.length ? list : null);
+    await proxyStore.set(origin, list.length ? list : null);
     if (code !== undefined) await putCountry(env, code);
     return json({ proxies: list, country: code === undefined ? await savedCountry(env) : countryInfo(code) });
   }
@@ -784,7 +794,7 @@ const admin = async (request, { pathname, searchParams }, env) => {
     const list = rules.map(({ pattern, country, proxies }) => ({ pattern: pattern.trim().toLowerCase(), country, proxies }));
     if (list.length) await env.KV.put(KV_RULES_KEY, JSON.stringify(list));
     else await env.KV.delete(KV_RULES_KEY);
-    ruleStore.set(list);
+    await ruleStore.set(origin, list);
     return json(list);
   }
   if (pathname === '/admin/ads') {
@@ -794,7 +804,7 @@ const admin = async (request, { pathname, searchParams }, env) => {
     if (typeof enabled !== 'boolean') return status(400);
     if (enabled) await env.KV.put(KV_ADS_KEY, 'true');
     else await env.KV.delete(KV_ADS_KEY);
-    adStore.set(enabled);
+    await adStore.set(origin, enabled);
     return json({ enabled });
   }
   if (pathname === '/admin/country') {
@@ -850,7 +860,7 @@ export default {
       const type = request.headers.get('content-type') || '';
       if (!request.body || !type.startsWith('application/grpc')) return status(404);
       const { readable, writable } = new IdentityTransformStream();
-      ctx.waitUntil(tunnel(request, writable, type.startsWith('application/grpc-web'), env));
+      ctx.waitUntil(tunnel(request, writable, type.startsWith('application/grpc-web'), env, url.origin));
       return new Response(readable, { headers: { 'content-type': type, 'cache-control': 'no-store' } });
     }
     if (pathname === '/admin' || pathname.startsWith('/admin/')) return admin(request, url, env);
