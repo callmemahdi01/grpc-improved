@@ -10,6 +10,8 @@ const KV_KEY = 'proxy_ips';
 const KV_COUNTRY_KEY = 'proxy_country';
 const KV_RULES_KEY = 'proxy_rules';
 const MAX_RULES = 20;
+const KV_ADS_KEY = 'block_ads';
+const ADS = new Set(['doubleclick.net','googlesyndication.com','googleadservices.com','adservice.google.com','2mdn.net','adnxs.com','appnexus.com','adsrvr.org','adform.net','amazon-adsystem.com','criteo.com','criteo.net','taboola.com','outbrain.com','pubmatic.com','rubiconproject.com','openx.net','smartadserver.com','advertising.com','media.net','bidswitch.net','casalemedia.com']);
 const MAX_PROXIES = 10;
 const MAX_REPLAY = 1 << 16;
 const MAX_FRAME = 1 << 20;
@@ -149,9 +151,16 @@ const parsePattern = (pattern) => {
   return /^(?=.*[a-z])[a-z0-9_-]+(\.[a-z0-9_-]+)*$/.test(domain) ? { domain } : null;
 };
 
+const splitPatterns = (text) => text
+  .replace(/[\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, '')
+  .replace(/\s*-\s*/g, '-')
+  .split(/[\s,;\u060c\u061b]+/)
+  .map((item) => item.replace(/\.$/, ''))
+  .filter(Boolean);
+
 const parsePatterns = (text) => {
   if (typeof text !== 'string' || text.length > 2000) return null;
-  const matchers = text.replace(/\s*-\s*/g, '-').split(/[\s,،]+/).filter(Boolean).map(parsePattern);
+  const matchers = splitPatterns(text).map(parsePattern);
   return matchers.length && matchers.every(Boolean) ? matchers : null;
 };
 
@@ -161,6 +170,16 @@ const matchRule = (host, rules) => {
   return rules.find(({ domain, low, high }) => (domain
     ? name === domain || name.endsWith(`.${domain}`)
     : number !== null && number >= low && number <= high));
+};
+
+const isAd = (host) => {
+  let name = host.toLowerCase().replace(/\.$/, '');
+  for (;;) {
+    if (ADS.has(name)) return true;
+    const dot = name.indexOf('.');
+    if (dot < 0) return false;
+    name = name.slice(dot + 1);
+  }
 };
 
 const kvCache = (key, fallback, parse = (value) => value) => {
@@ -184,6 +203,8 @@ const kvCache = (key, fallback, parse = (value) => value) => {
 
 const proxyStore = kvCache(KV_KEY, PROXY_IPS);
 const ruleStore = kvCache(KV_RULES_KEY, [], (list) => list.flatMap(({ pattern, proxies }) => (parsePatterns(pattern) ?? []).map((matcher) => ({ ...matcher, proxies }))));
+
+const adStore = kvCache(KV_ADS_KEY, false);
 
 const dialRoute = async (route, host, port) => {
   if (!route) return open(host, port);
@@ -292,6 +313,7 @@ const tunnel = async (request, writable, isWeb, env) => {
     const header = parseHeader(data);
     if (!header || header.cmd !== 1) throw new Error('bad request');
     const { host, port, offset } = header;
+    if (isAd(host) && await adStore.load(env)) return shutdown();
     const rule = matchRule(host, await ruleStore.load(env));
     cacheKey = `${rule ? 'rule' : 'default'}|${host}:${port}`;
     const known = goodRoutes.get(cacheKey);
@@ -435,7 +457,16 @@ const ADMIN_HTML = `<!DOCTYPE html>
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 body{margin:0;padding:2rem 1rem;background:var(--bg);color:var(--text);font:14px/1.5 system-ui,sans-serif}
-#app{width:min(100%,28rem);margin:0 auto;display:grid;gap:.75rem}
+#app{width:min(100%,56rem);margin:0 auto;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.75rem;align-items:start}
+.column{display:grid;gap:.75rem}
+.wide{grid-column:1/-1}
+@media (max-width:640px){#app{grid-template-columns:minmax(0,1fr)}}
+.card.toggle{display:flex;align-items:center;justify-content:space-between;cursor:pointer}
+.toggle input{appearance:none;width:2.6rem;height:1.5rem;padding:0;border:0;border-radius:1rem;background:#cbd5e1;cursor:pointer;transition:background .15s}
+.toggle input::before{content:"";display:block;width:1.2rem;height:1.2rem;margin:.15rem;border-radius:50%;background:#fff;transition:transform .15s}
+.toggle input:checked{background:var(--accent)}
+.toggle input:checked::before{transform:translateX(1.1rem)}
+.toggle input:disabled{opacity:.5}
 .card{display:grid;gap:.6rem;padding:1rem;background:var(--card);border:1px solid var(--line);border-radius:1rem}
 footer{display:flex;align-items:center;justify-content:flex-end;gap:1rem}
 input,textarea,summary,button{font:inherit;border-radius:.6rem}
@@ -479,9 +510,12 @@ li{display:flex;justify-content:space-between;padding:.4rem .25rem;border-top:1p
 <textarea id="proxies" dir="ltr" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Default proxy IPs" placeholder="Default: 104.168.76.144:443"></textarea>
 <ol id="results" aria-label="Test results" hidden></ol>
 </div>
+<div class="column">
 <div id="rules"></div>
 <button id="add" type="button" aria-label="Add routing rule">+</button>
-<footer><p id="status" role="status" aria-live="polite"></p><button id="save" type="button">Save</button></footer>
+</div>
+<label class="card toggle wide">Block ads<input id="ads" type="checkbox" role="switch" disabled></label>
+<footer class="wide"><p id="status" role="status" aria-live="polite"></p><button id="save" type="button">Save</button></footer>
 </div>
 <script>
 const MAX = 10;
@@ -532,7 +566,7 @@ const meter = (show, value = 0) => {
 
 const api = async (path, options) => {
   const res = await fetch(path, options);
-  if (!res.ok) throw new Error(res.status);
+  if (!res.ok) throw new Error((res.status + ' ' + await res.text()).trim());
   return res.json();
 };
 
@@ -675,8 +709,8 @@ const saveRules = async () => {
   try {
     await api('/admin/rules', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ rules }) });
     say('Saved', 'ok');
-  } catch {
-    say("Couldn't save rules. Check each domain, IP or range.", 'bad');
+  } catch (error) {
+    say("Couldn't save rules: " + error.message, 'bad');
   }
 };
 
@@ -695,6 +729,20 @@ const render = () => {
 
 $('save').onclick = async () => {
   if (await save() && rulesLoaded) await saveRules();
+};
+
+$('ads').onchange = async () => {
+  const toggle = $('ads');
+  toggle.disabled = true;
+  try {
+    await api('/admin/ads', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ enabled: toggle.checked }) });
+    say('Saved', 'ok');
+  } catch {
+    toggle.checked = !toggle.checked;
+    say("Couldn't save ad blocking", 'bad');
+  } finally {
+    toggle.disabled = false;
+  }
 };
 
 $('add').onclick = () => {
@@ -748,6 +796,8 @@ if (typeof cached.pending === 'boolean') {
 }
 
 api('/admin/state').then((server) => {
+  $('ads').checked = server.ads === true;
+  $('ads').disabled = server.kv === false;
   if (Array.isArray(server.rules)) {
     rulesLoaded = true;
     server.rules.forEach(addRule);
@@ -795,6 +845,7 @@ const savedRules = async (env) => {
     return null;
   }
 };
+const savedAds = async (env) => (await env.KV?.get(KV_ADS_KEY, { type: 'json' }).catch(() => null)) === true;
 const validProxies = (list) => Array.isArray(list) && list.length <= MAX_PROXIES && list.every((a) => typeof a === 'string' && ADDRESS.test(a));
 const validRule = (rule) => parsePatterns(rule?.pattern) && typeof rule.country === 'string' && validCountry(rule.country) && validProxies(rule.proxies) && rule.proxies.length > 0;
 const putCountry = (env, code) => (code ? env.KV.put(KV_COUNTRY_KEY, code) : env.KV.delete(KV_COUNTRY_KEY));
@@ -823,12 +874,27 @@ const admin = async (request, { pathname, searchParams }, env) => {
     if (method !== 'POST' || !isJson(request)) return status(405);
     if (!env.KV) return status(503);
     const rules = (await request.json().catch(() => null))?.rules;
-    if (!Array.isArray(rules) || rules.length > MAX_RULES || !rules.every(validRule)) return status(400);
+    if (!Array.isArray(rules) || rules.length > MAX_RULES) return status(400);
+    const invalid = rules.find((rule) => !validRule(rule));
+    if (invalid !== undefined) {
+      const item = typeof invalid?.pattern === 'string' && splitPatterns(invalid.pattern).find((part) => !parsePattern(part));
+      return new Response(item ? `invalid: ${item}` : 'invalid country or IP list', { status: 400 });
+    }
     const list = rules.map(({ pattern, country, proxies }) => ({ pattern: pattern.trim().toLowerCase(), country, proxies }));
     if (list.length) await env.KV.put(KV_RULES_KEY, JSON.stringify(list));
     else await env.KV.delete(KV_RULES_KEY);
     ruleStore.set(list);
     return json(list);
+  }
+  if (pathname === '/admin/ads') {
+    if (method !== 'POST' || !isJson(request)) return status(405);
+    if (!env.KV) return status(503);
+    const enabled = (await request.json().catch(() => null))?.enabled;
+    if (typeof enabled !== 'boolean') return status(400);
+    if (enabled) await env.KV.put(KV_ADS_KEY, 'true');
+    else await env.KV.delete(KV_ADS_KEY);
+    adStore.set(enabled);
+    return json({ enabled });
   }
   if (pathname === '/admin/country') {
     if (method === 'GET') return json(await savedCountry(env));
@@ -843,8 +909,8 @@ const admin = async (request, { pathname, searchParams }, env) => {
   if (method !== 'GET') return status(405);
   if (pathname === '/admin') return html(ADMIN_HTML);
   if (pathname === '/admin/state') {
-    const [proxies, country, rules] = await Promise.all([savedProxies(env, []), savedCountry(env), savedRules(env)]);
-    return json({ proxies, country, rules, kv: !!env.KV });
+    const [proxies, country, rules, ads] = await Promise.all([savedProxies(env, []), savedCountry(env), savedRules(env), savedAds(env)]);
+    return json({ proxies, country, rules, ads, kv: !!env.KV });
   }
   if (pathname === '/admin/list') {
     const code = searchParams.get('cc')?.toUpperCase();
