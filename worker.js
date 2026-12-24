@@ -178,7 +178,7 @@ const parsePattern = (pattern) => {
 const splitPatterns = (text) => text
   .replace(/[\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, '')
   .replace(/\s*-\s*/g, '-')
-  .split(/[\s,;\u060c\u061b]+/)
+  .split(/[\s,;]+/)
   .map((item) => item.replace(/\.$/, ''))
   .filter(Boolean);
 
@@ -450,7 +450,7 @@ const confPage = (host) => {
   });
   const link = `vless://${UUID}@${host}:443?${query}#Worker-gRPC`.replace(/&/g, '&amp;');
   return `<!DOCTYPE html>
-<html lang="fa" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>کانفیگ</title>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Config</title>
 <style>
 :root{color-scheme:light;--bg:#f5f6f8;--card:#fff;--text:#0f172a;--muted:#64748b;--border:#e2e8f0;--accent:#2563eb;--accent-h:#1d4ed8;--ring:rgba(37,99,235,.22)}
 *{box-sizing:border-box}
@@ -465,19 +465,19 @@ button:hover{background:var(--accent-h)}button:active{transform:translateY(1px)}
 button:focus-visible{outline:none;box-shadow:0 0 0 3px var(--ring)}
 #status{font-size:.85rem;color:var(--muted)}
 </style>
-</head><body><main><h1>کانفیگ VLESS gRPC</h1>
-<textarea id="link" rows="7" readonly aria-label="کانفیگ">${link}</textarea>
-<div class="row"><button id="copy" type="button">کپی کانفیگ</button><span id="status" role="status" aria-live="polite"></span></div>
+</head><body><main><h1>VLESS gRPC Config</h1>
+<textarea id="link" rows="7" readonly aria-label="Config">${link}</textarea>
+<div class="row"><button id="copy" type="button">Copy config</button><span id="status" role="status" aria-live="polite"></span></div>
 <script>
 document.getElementById('copy').onclick = async () => {
   const link = document.getElementById('link');
   const status = document.getElementById('status');
   try {
     await navigator.clipboard.writeText(link.value);
-    status.textContent = 'کپی شد';
+    status.textContent = 'Copied';
   } catch {
     link.select();
-    status.textContent = 'متن را دستی کپی کنید';
+    status.textContent = 'Copy the text manually';
   }
 };
 </script></main></body></html>`;
@@ -537,9 +537,8 @@ img.icon{height:16px;object-fit:cover;border-radius:3px}
 const $ = (id) => document.getElementById(id);
 const create = (tag, props) => Object.assign(document.createElement(tag), props);
 const english = new Intl.DisplayNames(['en'], { type: 'region' });
-const persian = new Intl.DisplayNames(['fa'], { type: 'region' });
 const countries = 'AE AF AR AT AU BE BG BH BR CA CH CL CN CO CZ DE DK EG ES FI FR GB GE GR HK HR HU ID IE IL IN IQ IR IS IT JP KE KR KW KZ LB MX MY NG NL NO NZ OM PE PH PK PL PT QA RO RS RU SA SE SG TH TR TW UA US VN ZA'.split(' ')
-  .map((code) => ({ value: code, name: english.of(code), search: (code + ' ' + english.of(code) + ' ' + persian.of(code)).toLowerCase() }))
+  .map((code) => ({ value: code, name: english.of(code), search: (code + ' ' + english.of(code)).toLowerCase() }))
   .sort((a, b) => a.name.localeCompare(b.name, 'en'));
 const NONE = { value: 'none', name: 'No IP', icon: '🚫', search: 'no ip' };
 const CUSTOM = { value: 'custom', name: 'Custom', icon: '✏️', search: 'custom' };
@@ -648,7 +647,7 @@ const createRoute = (card, choices, saved) => {
   return () => {
     if (value === 'none') return { country: '', proxies: [] };
     if (value === 'custom') {
-      const list = custom.value.split(/[\\s,;\\u060c]+/).filter(Boolean).map((ip) => (ip.includes(':') ? ip : ip + ':443'));
+      const list = custom.value.split(/[\\s,;]+/).filter(Boolean).map((ip) => (ip.includes(':') ? ip : ip + ':443'));
       return list.length && list.length <= 10 ? { country: '', proxies: list } : null;
     }
     return proxies.length ? { country: value, proxies } : null;
