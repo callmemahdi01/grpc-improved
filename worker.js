@@ -4,56 +4,25 @@ const UUID = '00000000-0000-4000-8000-000000000000';
 const SERVICE_NAME = 'grpc';
 const PROXY_IPS = ['104.168.76.144:443'];
 const NAT64_PREFIXES = ['2a00:1098:2b::', '2a00:1098:2c:1::', '2a01:4f8:c2c:123f:64::', '2a01:4f9:c010:3f02:64::'];
-const CONNECT_TIMEOUT_MS = 3000;
-const PING_TIMEOUT_MS = 2000;
-const KV_KEY = 'proxy_ips';
-const KV_COUNTRY_KEY = 'proxy_country';
-const KV_RULES_KEY = 'proxy_rules';
-const MAX_RULES = 20;
-const KV_ADS_KEY = 'block_ads';
-const ADS = new Set([
-  'doubleclick.net',
-  'googlesyndication.com',
-  'googleadservices.com',
-  'adservice.google.com',
-  '2mdn.net',
-  'adnxs.com',
-  'appnexus.com',
-  'adsrvr.org',
-  'adform.net',
-  'amazon-adsystem.com',
-  'criteo.com',
-  'criteo.net',
-  'taboola.com',
-  'outbrain.com',
-  'pubmatic.com',
-  'rubiconproject.com',
-  'openx.net',
-  'smartadserver.com',
-  'advertising.com',
-  'media.net',
-  'bidswitch.net',
-  'casalemedia.com',
-]);
-const MAX_PROXIES = 10;
-const MAX_REPLAY = 1 << 16;
-const MAX_FRAME = 1 << 20;
-const READ_SIZE = 1 << 16;
-const CONFIG_TTL_MS = 600000;
-const RETRY_TTL_MS = 30000;
-const DNS_TTL_MS = 300000;
 const PROXY_LIST_URL = 'https://raw.githubusercontent.com/NiREvil/vless/main/sub/country_proxies/';
-const ADDRESS = /^((?:\d{1,3}\.){3}\d{1,3}):(\d{1,5})$/;
-const HTML_TYPE = 'text/html; charset=utf-8';
+const KV_PROXIES = 'proxy_ips';
+const KV_COUNTRY = 'proxy_country';
+const KV_RULES = 'proxy_rules';
+const KV_ADS = 'block_ads';
+const ADS = new Set('doubleclick.net googlesyndication.com googleadservices.com adservice.google.com 2mdn.net adnxs.com appnexus.com adsrvr.org adform.net amazon-adsystem.com criteo.com criteo.net taboola.com outbrain.com pubmatic.com rubiconproject.com openx.net smartadserver.com advertising.com media.net bidswitch.net casalemedia.com'.split(' '));
 
 const USER_ID = Uint8Array.from(UUID.replace(/-/g, '').match(/../g), (h) => parseInt(h, 16));
 const PATHS = new Set([`/${SERVICE_NAME}/Tun`, `/${SERVICE_NAME}/TunMulti`]);
+const CONFIG_PATH = `/${UUID}`;
+const ADMIN_PATH = '/admin';
+const IPV4 = /^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)$/;
+const ADDRESS = /^((?:\d{1,3}\.){3}\d{1,3}):(\d{1,5})$/;
+const COUNTRY = /^[A-Z]{2}$/;
+const NO_STORE = { 'cache-control': 'no-store' };
+
 const decoder = new TextDecoder();
-const encoder = new TextEncoder();
 const goodRoutes = new Map();
 const dnsCache = new Map();
-let regionNames;
-
 const noop = () => {};
 
 const remember = (map, key, value, limit) => {
@@ -79,40 +48,33 @@ const encodeFrame = (data, pad) => {
 };
 
 const encodeTrailer = (code) => {
-  const text = encoder.encode(`grpc-status:${code}\r\n`);
-  return Uint8Array.of(0x80, 0, 0, 0, text.length, ...text);
+  const text = `grpc-status:${code}\r\n`;
+  const out = new Uint8Array(5 + text.length);
+  out[0] = 128;
+  out[4] = text.length;
+  for (let i = 0; i < text.length; i++) out[5 + i] = text.charCodeAt(i);
+  return out;
 };
 
 const parseHeader = (d) => {
   if (d.length < 22 || d[0] !== 0) return null;
   for (let i = 0; i < 16; i++) if (d[i + 1] !== USER_ID[i]) return null;
   let p = 18 + d[17];
-  if (p + 4 > d.length) return null;
-  const cmd = d[p];
+  if (p + 4 > d.length || d[p] !== 1) return null;
   const port = (d[p + 1] << 8) | d[p + 2];
   const type = d[p + 3];
   p += 4;
+  const length = type === 1 ? 4 : type === 2 ? d[p++] : type === 3 ? 16 : 0;
+  if (!length || p + length > d.length) return null;
+  const bytes = d.subarray(p, p + length);
   let host;
-  if (type === 1) {
-    if (p + 4 > d.length) return null;
-    host = `${d[p]}.${d[p + 1]}.${d[p + 2]}.${d[p + 3]}`;
-    p += 4;
-  } else if (type === 2) {
-    const length = d[p++];
-    if (!length || p + length > d.length) return null;
-    host = decoder.decode(d.subarray(p, p + length));
-    p += length;
-  } else if (type === 3) {
-    if (p + 16 > d.length) return null;
-    host = '[';
-    for (let i = 0; i < 16; i += 2) host += (i ? ':' : '') + ((d[p + i] << 8) | d[p + i + 1]).toString(16);
-    host += ']';
-    p += 16;
-  } else return null;
-  return { cmd, port, host, offset: p };
+  if (type === 1) host = bytes.join('.');
+  else if (type === 2) host = decoder.decode(bytes);
+  else host = `[${Array.from({ length: 8 }, (_, i) => ((bytes[i * 2] << 8) | bytes[i * 2 + 1]).toString(16)).join(':')}]`;
+  return { host, port, offset: p + length };
 };
 
-const open = async (hostname, port, timeout = CONNECT_TIMEOUT_MS) => {
+const open = async (hostname, port, timeout = 3000) => {
   const socket = connect({ hostname, port });
   socket.closed.catch(noop);
   let timer;
@@ -131,32 +93,36 @@ const open = async (hostname, port, timeout = CONNECT_TIMEOUT_MS) => {
 };
 
 const resolveIPv4 = async (host) => {
-  if (/^(\d{1,3}\.){3}\d{1,3}$/.test(host)) return host;
+  if (IPV4.test(host)) return host;
   if (host.startsWith('[')) throw new Error('ipv6 target');
   const hit = dnsCache.get(host);
   if (hit && Date.now() < hit.expires) return hit.ip;
   const res = await fetch(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(host)}&type=A`, {
     headers: { accept: 'application/dns-json' },
-    signal: AbortSignal.timeout(CONNECT_TIMEOUT_MS),
+    signal: AbortSignal.timeout(3000),
     cf: { cacheEverything: true, cacheTtl: 300 },
   });
   if (!res.ok) throw new Error('dns failed');
   const ip = (await res.json()).Answer?.find((a) => a.type === 1)?.data;
   if (!ip) throw new Error('no A record');
-  remember(dnsCache, host, { ip, expires: Date.now() + DNS_TTL_MS }, 500);
+  remember(dnsCache, host, { ip, expires: Date.now() + 300000 }, 500);
   return ip;
 };
 
-const toNat64 = (prefix, ip) => {
-  const hex = ip.split('.').map((n) => Number(n).toString(16).padStart(2, '0')).join('');
-  return `[${prefix}${hex.slice(0, 4)}:${hex.slice(4)}]`;
+const dialRoute = async (route, host, port) => {
+  if (!route) return open(host, port);
+  if (route.endsWith('::')) {
+    const [a, b, c, d] = (await resolveIPv4(host)).split('.');
+    return open(`[${route}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}]`, port);
+  }
+  const [ip, proxyPort] = route.split(':');
+  return open(ip, Number(proxyPort));
 };
 
-const IPV4 = /^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)$/;
 const toNumber = (ip) => ip.split('.').reduce((total, part) => total * 256 + Number(part), 0);
 
 const parsePattern = (pattern) => {
-  if (typeof pattern !== 'string' || pattern.length > 253) return null;
+  if (pattern.length > 253) return null;
   const text = pattern.trim().toLowerCase();
   const [ip, bits, ...extra] = text.split('/');
   if (IPV4.test(ip) && !extra.length) {
@@ -182,22 +148,16 @@ const splitPatterns = (text) => text
   .map((item) => item.replace(/\.$/, ''))
   .filter(Boolean);
 
-const parsePatterns = (text) => {
-  if (typeof text !== 'string' || text.length > 2000) return null;
-  const matchers = splitPatterns(text).map(parsePattern);
-  return matchers.length && matchers.every(Boolean) ? matchers : null;
-};
+const normalize = (host) => host.toLowerCase().replace(/\.$/, '');
 
-const matchRule = (host, rules) => {
-  const name = host.toLowerCase().replace(/\.$/, '');
+const matchRule = (name, rules) => {
   const number = IPV4.test(name) ? toNumber(name) : null;
   return rules.find(({ domain, low, high }) => (domain
     ? name === domain || name.endsWith(`.${domain}`)
     : number !== null && number >= low && number <= high));
 };
 
-const isAd = (host) => {
-  let name = host.toLowerCase().replace(/\.$/, '');
+const isAd = (name) => {
   for (;;) {
     if (ADS.has(name)) return true;
     const dot = name.indexOf('.');
@@ -214,49 +174,41 @@ const kvCache = (key, fallback, parse = (value) => value) => {
     expires = until;
   };
   const set = (origin, raw) => {
-    keep(raw, Date.now() + CONFIG_TTL_MS);
-    return caches.default.put(`${origin}/__config/${key}`, Response.json({ raw, until: expires }, {
-      headers: { 'cache-control': `max-age=${CONFIG_TTL_MS / 1000}` },
-    })).catch(noop);
+    const until = Date.now() + 600000;
+    keep(raw, until);
+    return caches.default.put(`${origin}/__config/${key}`, Response.json({ raw, until }, { headers: { 'cache-control': 'max-age=600' } })).catch(noop);
   };
   const load = async (env, origin) => {
     if (Date.now() < expires) return value;
     try {
-      const hit = await caches.default.match(`${origin}/__config/${key}`).then((res) => res?.json()).catch(() => null);
+      const hit = await caches.default.match(`${origin}/__config/${key}`).then((res) => res?.json()).catch(noop);
       if (hit && Date.now() < hit.until) keep(hit.raw, hit.until);
-      else await set(origin, (await env.KV?.get(key, { type: 'json' })) ?? null);
+      else await set(origin, (await env.KV?.get(key, 'json')) ?? null);
     } catch {
       value ??= parse(fallback);
-      expires = Date.now() + RETRY_TTL_MS;
+      expires = Date.now() + 30000;
     }
     return value;
   };
   return { load, set };
 };
 
-const proxyStore = kvCache(KV_KEY, PROXY_IPS);
-const ruleStore = kvCache(KV_RULES_KEY, [], (list) => list.flatMap(({ pattern, proxies }) => (parsePatterns(pattern) ?? []).map((matcher) => ({ ...matcher, proxies }))));
-
-const adStore = kvCache(KV_ADS_KEY, false);
-
-const dialRoute = async (route, host, port) => {
-  if (!route) return open(host, port);
-  if (route.endsWith('::')) return open(toNat64(route, await resolveIPv4(host)), port);
-  const [ip, proxyPort] = route.split(':');
-  return open(ip, Number(proxyPort));
-};
+const proxyStore = kvCache(KV_PROXIES, PROXY_IPS);
+const adStore = kvCache(KV_ADS, false);
+const ruleStore = kvCache(KV_RULES, [], (list) => list.flatMap(({ pattern, proxies }) => splitPatterns(pattern).map(parsePattern).filter(Boolean).map((matcher) => ({ ...matcher, proxies }))));
 
 const tunnel = async (request, writable, isWeb, env, origin) => {
   const out = writable.getWriter();
   const reader = request.body.getReader();
-  let socket, writer, downlink, cacheKey;
+  let socket, writer, downlink;
   let routes = [''];
   let expanded = false;
   let closed = false;
   let ended = false;
   let first = 0;
-  let route = '';
   let tries = 0;
+  let route = '';
+  let cacheKey;
   let replay = [];
   let replaySize = 0;
   let queue = Promise.resolve();
@@ -266,18 +218,26 @@ const tunnel = async (request, writable, isWeb, env, origin) => {
     expanded = true;
   };
 
+  const exhausted = () => expanded && tries >= routes.length;
+
   const dial = async (host, port) => {
-    while (!closed) {
-      if (tries < routes.length) {
-        route = routes[(first + tries++) % routes.length];
-        try {
-          return await dialRoute(route, host, port);
-        } catch {}
-      } else if (!expanded) {
+    while (!closed && !exhausted()) {
+      if (tries >= routes.length) {
         await expand();
-      } else break;
+        continue;
+      }
+      route = routes[(first + tries++) % routes.length];
+      try {
+        const next = await dialRoute(route, host, port);
+        if (closed) next.close().catch(noop);
+        else {
+          socket = next;
+          writer = next.writable.getWriter();
+          return;
+        }
+      } catch {}
     }
-    throw new Error('no route');
+    if (!closed) throw new Error('no route');
   };
 
   const shutdown = async (code = 0) => {
@@ -292,30 +252,29 @@ const tunnel = async (request, writable, isWeb, env, origin) => {
   };
   const fail = () => shutdown(13);
   const enqueue = (task) => (queue = queue.then(task).catch(fail));
-
   const write = (chunk) => writer.write(chunk).catch(noop);
 
   const send = (chunk) => {
     if (replay) {
       replay.push(chunk);
       replaySize += chunk.length;
-      if (replaySize > MAX_REPLAY) replay = null;
+      if (replaySize > 65536) replay = null;
     }
     return write(chunk);
   };
 
   const pipeDown = async (host, port) => {
     let pad = 2;
+    let received = false;
     for (;;) {
-      let gotData = false;
       try {
         const source = socket.readable.getReader({ mode: 'byob' });
-        let view = new Uint8Array(READ_SIZE);
+        let view = new Uint8Array(65536);
         for (;;) {
           const { done, value } = await source.read(view);
           if (done) break;
-          if (!gotData) {
-            gotData = true;
+          if (!received) {
+            received = true;
             replay = null;
             if (route) remember(goodRoutes, cacheKey, route, 1000);
             else goodRoutes.delete(cacheKey);
@@ -325,14 +284,13 @@ const tunnel = async (request, writable, isWeb, env, origin) => {
           view = new Uint8Array(value.buffer);
         }
       } catch {}
-      if (gotData || closed || !replay || (expanded && tries >= routes.length)) break;
+      if (received || closed || !replay || exhausted()) break;
       socket.close().catch(noop);
       let retried = false;
       await enqueue(async () => {
         if (closed || !replay) return;
-        socket = await dial(host, port);
-        if (closed) return socket.close();
-        writer = socket.writable.getWriter();
+        await dial(host, port);
+        if (closed) return;
         for (const chunk of replay) await write(chunk);
         if (ended) await writer.close().catch(noop);
         retried = true;
@@ -344,20 +302,20 @@ const tunnel = async (request, writable, isWeb, env, origin) => {
 
   const start = async (data) => {
     const header = parseHeader(data);
-    if (!header || header.cmd !== 1) throw new Error('bad request');
+    if (!header) throw new Error('bad request');
     const { host, port, offset } = header;
-    if (isAd(host) && await adStore.load(env, origin)) return shutdown();
-    const rule = matchRule(host, await ruleStore.load(env, origin));
-    cacheKey = `${rule ? 'rule' : 'default'}|${host}:${port}`;
+    const name = normalize(host);
+    if (isAd(name) && await adStore.load(env, origin)) return shutdown();
+    const rule = matchRule(name, await ruleStore.load(env, origin));
+    cacheKey = `${rule ? 'rule' : 'default'}|${name}:${port}`;
     const known = goodRoutes.get(cacheKey);
     if (rule) {
       routes = [...rule.proxies, '', ...NAT64_PREFIXES];
       expanded = true;
     } else if (known) await expand();
     first = Math.max(0, routes.indexOf(known));
-    socket = await dial(host, port);
-    if (closed) return socket.close();
-    writer = socket.writable.getWriter();
+    await dial(host, port);
+    if (closed) return;
     if (offset < data.length) await send(data.subarray(offset));
     downlink = pipeDown(host, port).catch(fail);
   };
@@ -365,8 +323,7 @@ const tunnel = async (request, writable, isWeb, env, origin) => {
   const forward = (data) => {
     if (!replay) return write(data);
     return enqueue(() => {
-      if (closed) return;
-      return writer ? send(data) : start(data);
+      if (!closed) return writer ? send(data) : start(data);
     });
   };
 
@@ -398,13 +355,13 @@ const tunnel = async (request, writable, isWeb, env, origin) => {
       while (size - off >= 5) {
         if (buf[off] !== 0) throw new Error('compressed');
         const length = ((buf[off + 1] << 24) | (buf[off + 2] << 16) | (buf[off + 3] << 8) | buf[off + 4]) >>> 0;
-        if (length > MAX_FRAME) throw new Error('frame too large');
-        if (size - off < 5 + length) {
+        if (length > 1048576) throw new Error('frame too large');
+        const stop = off + 5 + length;
+        if (stop > size) {
           need = 5 + length;
           break;
         }
-        const stop = off + 5 + length;
-        for (let i = off + 5; i < stop; ) {
+        for (let i = off + 5; i < stop;) {
           if (buf[i++] !== 10) throw new Error('bad message');
           let n = 0;
           let shift = 0;
@@ -427,13 +384,11 @@ const tunnel = async (request, writable, isWeb, env, origin) => {
       ended = true;
       if (downlink) return writer.close().catch(noop);
     });
-    if (downlink) await downlink;
-    else await shutdown();
+    await (downlink ?? shutdown());
   } catch {
     await fail();
   }
 };
-
 const NGINX_HTML = `<!DOCTYPE html>
 <html><head><title>Welcome to nginx!</title>
 <style>html{color-scheme:light dark}body{width:35em;margin:0 auto;font-family:Tahoma,Verdana,Arial,sans-serif}</style>
@@ -550,7 +505,7 @@ const say = (text = '', tone = '') => {
 };
 
 const api = async (path, body) => {
-  const res = await fetch(path, body && { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const res = await fetch(location.pathname + path, body && { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
   if (!res.ok) throw new Error((res.status + ' ' + await res.text()).trim());
   return res.json();
 };
@@ -561,13 +516,13 @@ const iconOf = (choice) => {
 };
 
 const testCountry = async (code, alive, progress) => {
-  const list = await api('/admin/list?cc=' + code);
+  const list = await api('/list?cc=' + code);
   const found = [];
   let next = 0, done = 0;
   await Promise.all(Array.from({ length: 10 }, async () => {
     while (next < list.length && alive()) {
       const address = list[next++];
-      const ping = await api('/admin/ping?address=' + address).catch(() => null);
+      const ping = await api('/ping?address=' + address).catch(() => null);
       if (ping !== null) found.push({ address, ping });
       if (alive()) progress(++done + '/' + list.length);
     }
@@ -686,8 +641,8 @@ $('save').onclick = async () => {
   $('save').disabled = true;
   say('Saving…');
   try {
-    await api('/admin/proxies', route);
-    await api('/admin/rules', { rules });
+    await api('/proxies', route);
+    await api('/rules', { rules });
     try { localStorage.setItem(CACHE_KEY, JSON.stringify({ ...route, rules, at: Date.now() })); } catch {}
     say('Saved', 'ok');
   } catch (error) {
@@ -700,7 +655,7 @@ $('save').onclick = async () => {
 $('ads').onchange = async () => {
   $('ads').disabled = true;
   try {
-    await api('/admin/ads', { enabled: $('ads').checked });
+    await api('/ads', { enabled: $('ads').checked });
     say('Saved', 'ok');
   } catch {
     $('ads').checked = !$('ads').checked;
@@ -714,158 +669,144 @@ const closeMenus = (keep) => document.querySelectorAll('details[open]').forEach(
 document.addEventListener('click', (event) => closeMenus(event.target));
 document.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeMenus(null); });
 
-api('/admin/state').then((server) => {
+api('/state').then((server) => {
   if (!Array.isArray(server.rules)) throw new Error('rules');
   let recent = null;
   try {
     const cached = JSON.parse(localStorage.getItem(CACHE_KEY));
     if (cached && Date.now() - cached.at < 120000) recent = cached;
   } catch {}
-  render(recent || { country: server.country.code, proxies: server.proxies, rules: server.rules });
+  render(recent || server);
   $('ads').checked = server.ads;
   $('ads').disabled = $('save').disabled = !server.kv;
   if (!server.kv) say('KV binding is missing', 'bad');
 }).catch(() => say("Couldn't load settings. Reload the page.", 'bad'));
 </script></body></html>`;
 
-const NO_STORE = { 'cache-control': 'no-store' };
 const json = (data) => Response.json(data, { headers: NO_STORE });
 const status = (code) => new Response(null, { status: code });
-const html = (body, cache = 'no-store') => new Response(body, { headers: { 'content-type': HTML_TYPE, 'cache-control': cache } });
-const validCountry = (code) => /^[A-Z]{2}$/.test(code);
-const isJson = (request) => request.headers.get('content-type')?.startsWith('application/json');
+const html = (body, cache = 'no-store') => new Response(body, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': cache } });
 
-const countryInfo = (value) => {
-  const code = typeof value === 'string' ? value.trim().toUpperCase() : '';
-  if (!validCountry(code)) return { code: '', name: '' };
-  let name = code;
-  try {
-    regionNames ??= new Intl.DisplayNames(['en'], { type: 'region' });
-    name = regionNames.of(code) || code;
-  } catch {}
-  return { code, name };
+const validProxies = (list) => Array.isArray(list) && list.length <= 10 && list.every((a) => typeof a === 'string' && ADDRESS.test(a));
+
+const save = async (env, key, value) => {
+  if ((await env.KV.get(key)) === value) return;
+  await (value === null ? env.KV.delete(key) : env.KV.put(key, value));
 };
 
-const savedProxies = async (env, fallback = PROXY_IPS) => (await env.KV?.get(KV_KEY, { type: 'json' }).catch(() => null)) ?? fallback;
-const savedCountry = async (env) => countryInfo(await env.KV?.get(KV_COUNTRY_KEY).catch(() => null));
-const savedRules = async (env) => {
+const saveProxies = async (env, origin, { proxies, country }) => {
+  if (!validProxies(proxies) || (country !== '' && !COUNTRY.test(country))) return status(400);
+  await Promise.all([
+    save(env, KV_PROXIES, proxies.length ? JSON.stringify(proxies) : null),
+    save(env, KV_COUNTRY, country || null),
+  ]);
+  await proxyStore.set(origin, proxies.length ? proxies : null);
+  return json(true);
+};
+
+const saveRules = async (env, origin, { rules }) => {
+  if (!Array.isArray(rules) || rules.length > 20) return status(400);
+  const list = [];
+  for (const rule of rules) {
+    const { pattern, country, proxies } = rule ?? {};
+    const items = typeof pattern === 'string' && pattern.length <= 2000 ? splitPatterns(pattern) : [];
+    const bad = items.find((item) => !parsePattern(item));
+    if (bad) return new Response(`invalid: ${bad}`, { status: 400 });
+    if (!items.length || (country !== '' && !COUNTRY.test(country)) || !validProxies(proxies) || !proxies.length) {
+      return new Response('invalid country or IP list', { status: 400 });
+    }
+    list.push({ pattern: pattern.trim().toLowerCase(), country, proxies });
+  }
+  await save(env, KV_RULES, list.length ? JSON.stringify(list) : null);
+  await ruleStore.set(origin, list);
+  return json(true);
+};
+
+const saveAds = async (env, origin, { enabled }) => {
+  if (typeof enabled !== 'boolean') return status(400);
+  await save(env, KV_ADS, enabled ? 'true' : null);
+  await adStore.set(origin, enabled);
+  return json(true);
+};
+
+const readState = async (env) => {
+  const values = await env.KV?.get([KV_PROXIES, KV_COUNTRY, KV_RULES, KV_ADS]);
+  const read = (key, fallback) => JSON.parse(values?.get(key) ?? fallback);
+  return json({
+    proxies: read(KV_PROXIES, '[]'),
+    country: values?.get(KV_COUNTRY) ?? '',
+    rules: read(KV_RULES, '[]'),
+    ads: read(KV_ADS, 'false') === true,
+    kv: !!env.KV,
+  });
+};
+
+const listProxies = async (code) => {
+  if (!COUNTRY.test(code)) return status(400);
+  const res = await fetch(`${PROXY_LIST_URL}${code}.txt`, { cf: { cacheEverything: true, cacheTtl: 300 } });
+  if (!res.ok) return status(res.status);
+  const list = new Set();
+  for (const line of (await res.text()).split('\n')) {
+    const [ip, port = '443'] = line.trim().split(/[:\s]+/);
+    const address = `${ip}:${port}`;
+    if (ADDRESS.test(address)) list.add(address);
+  }
+  return json([...list]);
+};
+
+const ping = async (address) => {
+  const match = address?.match(ADDRESS);
+  if (!match) return status(400);
+  const started = Date.now();
   try {
-    return (await env.KV?.get(KV_RULES_KEY, { type: 'json' })) ?? [];
+    const socket = await open(match[1], Number(match[2]), 2000);
+    const elapsed = Date.now() - started;
+    socket.close().catch(noop);
+    return json(elapsed);
   } catch {
-    return null;
+    return json(null);
   }
 };
-const savedAds = async (env) => (await env.KV?.get(KV_ADS_KEY, { type: 'json' }).catch(() => null)) === true;
-const validProxies = (list) => Array.isArray(list) && list.length <= MAX_PROXIES && list.every((a) => typeof a === 'string' && ADDRESS.test(a));
-const validRule = (rule) => parsePatterns(rule?.pattern) && (rule.country === '' || (typeof rule.country === 'string' && validCountry(rule.country))) && validProxies(rule.proxies) && rule.proxies.length > 0;
-const putCountry = (env, code) => (code ? env.KV.put(KV_COUNTRY_KEY, code) : env.KV.delete(KV_COUNTRY_KEY));
+
+const SAVERS = { '/proxies': saveProxies, '/rules': saveRules, '/ads': saveAds };
 
 const admin = async (request, { pathname, searchParams, origin }, env) => {
-  const { method } = request;
-
-  if (pathname === '/admin/proxies') {
-    if (method === 'GET') return json(await savedProxies(env));
-    if (method !== 'POST' || !isJson(request)) return status(405);
-    if (!env.KV) return status(503);
-    const body = await request.json().catch(() => null);
-    const isList = Array.isArray(body);
-    const list = isList ? body : body?.proxies;
-    const raw = isList ? undefined : body?.country;
-    const code = typeof raw === 'string' ? raw.toUpperCase() : raw;
-    if (!validProxies(list)) return status(400);
-    if (code !== undefined && code !== '' && !(typeof code === 'string' && validCountry(code))) return status(400);
-    if (list.length) await env.KV.put(KV_KEY, JSON.stringify(list));
-    else await env.KV.delete(KV_KEY);
-    await proxyStore.set(origin, list.length ? list : null);
-    if (code !== undefined) await putCountry(env, code);
-    return json({ proxies: list, country: code === undefined ? await savedCountry(env) : countryInfo(code) });
+  const action = pathname.slice(ADMIN_PATH.length);
+  if (request.method === 'GET') {
+    if (!action) return html(ADMIN_HTML);
+    if (action === '/state') return readState(env);
+    if (action === '/list') return listProxies(searchParams.get('cc')?.toUpperCase() ?? '');
+    if (action === '/ping') return ping(searchParams.get('address'));
+    return status(404);
   }
-  if (pathname === '/admin/rules') {
-    if (method !== 'POST' || !isJson(request)) return status(405);
-    if (!env.KV) return status(503);
-    const rules = (await request.json().catch(() => null))?.rules;
-    if (!Array.isArray(rules) || rules.length > MAX_RULES) return status(400);
-    const invalid = rules.find((rule) => !validRule(rule));
-    if (invalid !== undefined) {
-      const item = typeof invalid?.pattern === 'string' && splitPatterns(invalid.pattern).find((part) => !parsePattern(part));
-      return new Response(item ? `invalid: ${item}` : 'invalid country or IP list', { status: 400 });
-    }
-    const list = rules.map(({ pattern, country, proxies }) => ({ pattern: pattern.trim().toLowerCase(), country, proxies }));
-    if (list.length) await env.KV.put(KV_RULES_KEY, JSON.stringify(list));
-    else await env.KV.delete(KV_RULES_KEY);
-    await ruleStore.set(origin, list);
-    return json(list);
-  }
-  if (pathname === '/admin/ads') {
-    if (method !== 'POST' || !isJson(request)) return status(405);
-    if (!env.KV) return status(503);
-    const enabled = (await request.json().catch(() => null))?.enabled;
-    if (typeof enabled !== 'boolean') return status(400);
-    if (enabled) await env.KV.put(KV_ADS_KEY, 'true');
-    else await env.KV.delete(KV_ADS_KEY);
-    await adStore.set(origin, enabled);
-    return json({ enabled });
-  }
-  if (pathname === '/admin/country') {
-    if (method === 'GET') return json(await savedCountry(env));
-    if (method !== 'POST' || !isJson(request)) return status(405);
-    if (!env.KV) return status(503);
-    const body = await request.json().catch(() => null);
-    const code = typeof body?.country === 'string' ? body.country.toUpperCase() : null;
-    if (code === null || (code !== '' && !validCountry(code))) return status(400);
-    await putCountry(env, code);
-    return json(countryInfo(code));
-  }
-  if (method !== 'GET') return status(405);
-  if (pathname === '/admin') return html(ADMIN_HTML);
-  if (pathname === '/admin/state') {
-    const [proxies, country, rules, ads] = await Promise.all([savedProxies(env, []), savedCountry(env), savedRules(env), savedAds(env)]);
-    return json({ proxies, country, rules, ads, kv: !!env.KV });
-  }
-  if (pathname === '/admin/list') {
-    const code = searchParams.get('cc')?.toUpperCase();
-    if (!code || !validCountry(code)) return status(400);
-    const res = await fetch(`${PROXY_LIST_URL}${code}.txt`, { cf: { cacheEverything: true, cacheTtl: 300 } });
-    if (!res.ok) return status(res.status);
-    const list = new Set();
-    for (const line of (await res.text()).split('\n')) {
-      const [ip, port = '443'] = line.trim().split(/[:\s]+/);
-      const address = `${ip}:${port}`;
-      if (ADDRESS.test(address)) list.add(address);
-    }
-    return json([...list]);
-  }
-  if (pathname === '/admin/ping') {
-    const match = searchParams.get('address')?.match(ADDRESS);
-    if (!match) return status(400);
-    const started = Date.now();
-    try {
-      const socket = await open(match[1], Number(match[2]), PING_TIMEOUT_MS);
-      const ping = Date.now() - started;
-      socket.close().catch(noop);
-      return json(ping);
-    } catch {
-      return json(null);
-    }
-  }
-  return status(404);
+  const saver = SAVERS[action];
+  if (request.method !== 'POST' || !saver || !request.headers.get('content-type')?.startsWith('application/json')) return status(405);
+  if (!env.KV) return status(503);
+  const body = await request.json().catch(noop);
+  return body ? saver(env, origin, body) : status(400);
 };
 
 export default {
-  fetch(request, env, ctx) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const { pathname } = url;
     if (request.method === 'POST' && PATHS.has(pathname)) {
-      const type = request.headers.get('content-type') || '';
-      if (!request.body || !type.startsWith('application/grpc')) return status(404);
+      const type = request.headers.get('content-type');
+      if (!request.body || !type?.startsWith('application/grpc')) return status(404);
       const { readable, writable } = new IdentityTransformStream();
       ctx.waitUntil(tunnel(request, writable, type.startsWith('application/grpc-web'), env, url.origin));
-      return new Response(readable, { headers: { 'content-type': type, 'cache-control': 'no-store' } });
+      return new Response(readable, { headers: { 'content-type': type, ...NO_STORE } });
     }
-    if (pathname === '/admin' || pathname.startsWith('/admin/')) return admin(request, url, env);
+    if (pathname === ADMIN_PATH || pathname.startsWith(`${ADMIN_PATH}/`)) {
+      try {
+        return await admin(request, url, env);
+      } catch {
+        return status(500);
+      }
+    }
     if (request.method === 'GET') {
       if (pathname === '/') return html(NGINX_HTML, 'public, max-age=86400');
-      if (pathname === `/${UUID}`) return html(confPage(url.hostname));
+      if (pathname === CONFIG_PATH) return html(confPage(url.hostname));
     }
     return status(404);
   },
