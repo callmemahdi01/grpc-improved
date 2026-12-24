@@ -8,11 +8,13 @@ const CONNECT_TIMEOUT_MS = 3000;
 const PING_TIMEOUT_MS = 2000;
 const KV_KEY = 'proxy_ips';
 const KV_COUNTRY_KEY = 'proxy_country';
+const KV_RULES_KEY = 'proxy_rules';
+const MAX_RULES = 20;
 const MAX_PROXIES = 10;
 const MAX_REPLAY = 1 << 16;
 const MAX_FRAME = 1 << 20;
 const READ_SIZE = 1 << 16;
-const PROXY_TTL_MS = 60000;
+const CONFIG_TTL_MS = 60000;
 const DNS_TTL_MS = 300000;
 const PROXY_LIST_URL = 'https://raw.githubusercontent.com/NiREvil/vless/main/sub/country_proxies/';
 const ADDRESS = /^((?:\d{1,3}\.){3}\d{1,3}):(\d{1,5})$/;
@@ -24,8 +26,6 @@ const decoder = new TextDecoder();
 const encoder = new TextEncoder();
 const goodRoutes = new Map();
 const dnsCache = new Map();
-let proxyCache;
-let proxyExpires = 0;
 let regionNames;
 
 const noop = () => {};
@@ -126,51 +126,98 @@ const toNat64 = (prefix, ip) => {
   return `[${prefix}${hex.slice(0, 4)}:${hex.slice(4)}]`;
 };
 
-const loadProxies = async (env) => {
-  if (Date.now() < proxyExpires) return proxyCache;
-  try {
-    proxyCache = (await env.KV?.get(KV_KEY, { type: 'json', cacheTtl: 60 })) ?? PROXY_IPS;
-    proxyExpires = Date.now() + PROXY_TTL_MS;
-  } catch {
-    proxyCache ??= PROXY_IPS;
+const IPV4 = /^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)$/;
+const toNumber = (ip) => ip.split('.').reduce((total, part) => total * 256 + Number(part), 0);
+
+const parsePattern = (pattern) => {
+  if (typeof pattern !== 'string' || pattern.length > 253) return null;
+  const text = pattern.trim().toLowerCase();
+  const [ip, bits, ...extra] = text.split('/');
+  if (IPV4.test(ip) && !extra.length) {
+    if (bits !== undefined && !/^(\d|[12]\d|3[0-2])$/.test(bits)) return null;
+    const size = 2 ** (32 - Number(bits ?? 32));
+    const low = Math.floor(toNumber(ip) / size) * size;
+    return { low, high: low + size - 1 };
   }
-  return proxyCache;
+  const [from, to, ...rest] = text.split('-');
+  if (IPV4.test(from) && IPV4.test(to) && !rest.length) {
+    const low = toNumber(from);
+    const high = toNumber(to);
+    return low <= high ? { low, high } : null;
+  }
+  const domain = text.replace(/^\*?\.?/, '');
+  return /^(?=.*[a-z])[a-z0-9_-]+(\.[a-z0-9_-]+)*$/.test(domain) ? { domain } : null;
 };
 
-const dialRoute = async (index, host, port, proxies) => {
-  if (!index) return open(host, port);
-  if (index <= proxies.length) {
-    const [ip, proxyPort] = proxies[index - 1].split(':');
-    return open(ip, Number(proxyPort));
-  }
-  return open(toNat64(NAT64_PREFIXES[index - proxies.length - 1], await resolveIPv4(host)), port);
+const matchRule = (host, rules) => {
+  const name = host.toLowerCase().replace(/\.$/, '');
+  const number = IPV4.test(name) ? toNumber(name) : null;
+  return rules.find(({ domain, low, high }) => (domain
+    ? name === domain || name.endsWith(`.${domain}`)
+    : number !== null && number >= low && number <= high));
+};
+
+const kvCache = (key, fallback, parse = (value) => value) => {
+  let value;
+  let expires = 0;
+  const set = (raw) => {
+    value = parse(raw ?? fallback);
+    expires = Date.now() + CONFIG_TTL_MS;
+  };
+  const load = async (env) => {
+    if (Date.now() < expires) return value;
+    try {
+      set(await env.KV?.get(key, { type: 'json', cacheTtl: 60 }));
+    } catch {
+      value ??= parse(fallback);
+    }
+    return value;
+  };
+  return { load, set };
+};
+
+const proxyStore = kvCache(KV_KEY, PROXY_IPS);
+const ruleStore = kvCache(KV_RULES_KEY, [], (list) => list.flatMap(({ pattern, proxies }) => {
+  const matcher = parsePattern(pattern);
+  return matcher ? [{ ...matcher, proxies }] : [];
+}));
+
+const dialRoute = async (route, host, port) => {
+  if (!route) return open(host, port);
+  if (route.endsWith('::')) return open(toNat64(route, await resolveIPv4(host)), port);
+  const [ip, proxyPort] = route.split(':');
+  return open(ip, Number(proxyPort));
 };
 
 const tunnel = async (request, writable, isWeb, env) => {
   const out = writable.getWriter();
   const reader = request.body.getReader();
-  let socket, writer, downlink, proxies;
+  let socket, writer, downlink, cacheKey;
+  let routes = [''];
+  let expanded = false;
   let closed = false;
   let ended = false;
   let first = 0;
-  let route = 0;
+  let route = '';
   let tries = 0;
   let replay = [];
   let replaySize = 0;
   let queue = Promise.resolve();
 
-  const routeCount = () => (proxies ? 1 + proxies.length + NAT64_PREFIXES.length : 1);
+  const expand = async () => {
+    routes = ['', ...(await proxyStore.load(env)), ...NAT64_PREFIXES];
+    expanded = true;
+  };
 
   const dial = async (host, port) => {
     while (!closed) {
-      const count = routeCount();
-      if (tries < count) {
-        route = (first + tries++) % count;
+      if (tries < routes.length) {
+        route = routes[(first + tries++) % routes.length];
         try {
-          return await dialRoute(route, host, port, proxies);
+          return await dialRoute(route, host, port);
         } catch {}
-      } else if (!proxies) {
-        proxies = await loadProxies(env);
+      } else if (!expanded) {
+        await expand();
       } else break;
     }
     throw new Error('no route');
@@ -213,16 +260,15 @@ const tunnel = async (request, writable, isWeb, env) => {
           if (!gotData) {
             gotData = true;
             replay = null;
-            const key = `${host}:${port}`;
-            if (route) remember(goodRoutes, key, route, 1000);
-            else goodRoutes.delete(key);
+            if (route) remember(goodRoutes, cacheKey, route, 1000);
+            else goodRoutes.delete(cacheKey);
           }
           await out.write(encodeFrame(value, pad));
           pad = 0;
           view = new Uint8Array(value.buffer);
         }
       } catch {}
-      if (gotData || closed || !replay || (proxies && tries >= routeCount())) break;
+      if (gotData || closed || !replay || (expanded && tries >= routes.length)) break;
       socket.close().catch(noop);
       let retried = false;
       await enqueue(async () => {
@@ -243,8 +289,14 @@ const tunnel = async (request, writable, isWeb, env) => {
     const header = parseHeader(data);
     if (!header || header.cmd !== 1) throw new Error('bad request');
     const { host, port, offset } = header;
-    first = goodRoutes.get(`${host}:${port}`) ?? 0;
-    if (first) proxies = await loadProxies(env);
+    const rule = matchRule(host, await ruleStore.load(env));
+    cacheKey = `${rule ? 'rule' : 'default'}|${host}:${port}`;
+    const known = goodRoutes.get(cacheKey);
+    if (rule) {
+      routes = [...rule.proxies, '', ...NAT64_PREFIXES];
+      expanded = true;
+    } else if (known) await expand();
+    first = Math.max(0, routes.indexOf(known));
     socket = await dial(host, port);
     if (closed) return socket.close();
     writer = socket.writable.getWriter();
@@ -379,17 +431,24 @@ const ADMIN_HTML = `<!DOCTYPE html>
 :root{color-scheme:light;--bg:#f6f7f9;--card:#fff;--text:#111827;--muted:#6b7280;--line:#e5e7eb;--accent:#2563eb;--ok:#16a34a;--mid:#b45309;--bad:#dc2626}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
+#rules{display:grid;gap:.75rem}
 body{margin:0;padding:2rem .75rem;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,sans-serif}
 main{width:min(100%,26rem);margin:0 auto;padding:1rem;display:grid;gap:.75rem;background:var(--card);border:1px solid var(--line);border-radius:1rem}
-summary,#menu button{display:flex;align-items:center;gap:.6rem}
+summary,.menu button{display:flex;align-items:center;gap:.6rem}
 summary{padding:.65rem .75rem;background:var(--bg);border:1px solid var(--line);border-radius:.65rem;cursor:pointer;list-style:none}
 summary::-webkit-details-marker{display:none}
 summary::after{content:"▾";margin-left:auto;color:var(--muted)}
 details img{width:24px;height:16px;object-fit:cover;border-radius:3px}
-#menu{max-height:15rem;overflow:auto;margin-top:.35rem;border:1px solid var(--line);border-radius:.65rem}
-#menu button{width:100%;padding:.5rem .75rem;background:none;color:var(--text);font-weight:400;border-radius:0}
-#menu button:hover{background:var(--bg)}
-#menu button:focus-visible{outline-offset:-2px}
+#top{display:flex;align-items:flex-start;gap:.5rem}
+#top details,.rule details{flex:1;min-width:0}
+.rule{display:flex;flex-wrap:wrap;align-items:flex-start;gap:.5rem}
+.rule input{width:100%;font:13px ui-monospace,Consolas,monospace;padding:.65rem .75rem;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:.65rem}
+.icon{width:2.8rem;height:2.8rem;flex:none;padding:0;font-size:1.2rem}
+.rule .icon{background:var(--bg);color:var(--muted);border:1px solid var(--line)}
+.menu{max-height:15rem;overflow:auto;margin-top:.35rem;border:1px solid var(--line);border-radius:.65rem}
+.menu button{width:100%;padding:.5rem .75rem;background:none;color:var(--text);font-weight:400;border-radius:0}
+.menu button:hover{background:var(--bg)}
+.menu button:focus-visible{outline-offset:-2px}
 select,textarea,button{font:inherit;border-radius:.65rem}
 select,textarea{width:100%;min-width:0;padding:.65rem .75rem;background:var(--bg);color:var(--text);border:1px solid var(--line)}
 textarea{min-height:11rem;resize:vertical;font:13px/1.8 ui-monospace,Consolas,monospace}
@@ -406,7 +465,8 @@ li{display:flex;justify-content:space-between;padding:.45rem .25rem;border-top:1
 .fast{color:var(--ok)}.mid{color:var(--mid)}.slow{color:var(--bad)}
 </style>
 </head><body><main>
-<details id="picker"><summary aria-label="Country"><img id="flag" alt="" hidden><span id="label">No IP</span></summary><div id="menu"></div></details>
+<div id="top"><details id="picker"><summary aria-label="Default country"><img id="flag" alt="" hidden><span id="label">No IP</span></summary><div id="menu" class="menu"></div></details><button id="add" class="icon" type="button" aria-label="Add routing rule">+</button></div>
+<div id="rules" hidden></div>
 <select id="country" hidden><option value="" hidden>Manual list</option><option value="none">No IP</option></select>
 <div id="meter" hidden><progress id="bar" value="0" max="1" aria-label="Test progress"></progress></div>
 <textarea id="proxies" dir="ltr" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Proxy IPs" placeholder="Default: 104.168.76.144:443"></textarea>
@@ -422,7 +482,7 @@ const names = new Intl.DisplayNames(['en'], { type: 'region' });
 const codes = 'AE AF AR AT AU BE BG BH BR CA CH CL CN CO CZ DE DK EG ES FI FR GB GE GR HK HR HU ID IE IL IN IQ IR IS IT JP KE KR KW KZ LB MX MY NG NL NO NZ OM PE PH PK PL PT QA RO RS RU SA SE SG TH TR TW UA US VN ZA'.split(' ');
 codes.sort((a, b) => names.of(a).localeCompare(names.of(b), 'en')).forEach((c) => $('country').add(new Option(names.of(c), c)));
 const flagUrl = (cc) => 'https://flagcdn.com/w40/' + cc.toLowerCase() + '.png';
-[...$('country').options].filter((o) => !o.hidden).forEach((option) => {
+const buildMenu = (details, menu, options, onPick) => options.forEach((option) => {
   const button = document.createElement('button');
   button.type = 'button';
   if (option.value !== 'none') {
@@ -434,15 +494,20 @@ const flagUrl = (cc) => 'https://flagcdn.com/w40/' + cc.toLowerCase() + '.png';
   }
   button.append(option.text);
   button.onclick = () => {
-    $('picker').open = false;
-    if ($('country').value === option.value) return;
-    $('country').value = option.value;
-    $('country').onchange();
+    details.open = false;
+    onPick(option.value);
   };
-  $('menu').append(button);
+  menu.append(button);
 });
-document.addEventListener('click', (e) => { if (!$('picker').contains(e.target)) $('picker').open = false; });
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('picker').open = false; });
+const countries = [...$('country').options].filter((o) => !o.hidden && o.value !== 'none');
+buildMenu($('picker'), $('menu'), [...$('country').options].filter((o) => !o.hidden), (value) => {
+  if ($('country').value === value) return;
+  $('country').value = value;
+  $('country').onchange();
+});
+const closeMenus = (keep) => document.querySelectorAll('details[open]').forEach((d) => { if (!d.contains(keep)) d.open = false; });
+document.addEventListener('click', (e) => closeMenus(e.target));
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenus(null); });
 const showLabel = () => { $('label').textContent = $('country').selectedOptions[0].text; };
 let results = [], run = 0;
 
@@ -509,10 +574,101 @@ const save = async () => {
     writeCache({ proxies: list, country: validCode(state?.country?.code) ? state.country.code : country }, true);
     showCountry(country);
     say('Saved', 'ok');
+    return true;
   } catch {
     say("Couldn't save. Check the IP:Port list and KV binding.", 'bad');
+    return false;
   } finally {
     $('save').disabled = false;
+  }
+};
+
+const testList = async (cc, alive, onProgress) => {
+  const list = await api('/admin/list?cc=' + cc);
+  const found = [];
+  let next = 0, done = 0;
+  await Promise.all(Array.from({ length: 10 }, async () => {
+    while (next < list.length && alive()) {
+      const address = list[next++];
+      const ping = await api('/admin/ping?address=' + address).catch(() => null);
+      if (!alive()) return;
+      if (ping !== null) found.push({ address, ping });
+      found.sort((a, b) => a.ping - b.ping);
+      onProgress(found, ++done, list.length);
+    }
+  }));
+  return found;
+};
+
+let rulesLoaded = false;
+
+const addRule = (saved = {}) => {
+  const row = document.createElement('div');
+  row.className = 'rule';
+  row.rule = { country: saved.country || '', proxies: saved.proxies || [] };
+  const input = document.createElement('input');
+  input.value = saved.pattern || '';
+  input.placeholder = '*.ir, *youtube.com, 1.1.1.0/24';
+  input.dir = 'ltr';
+  input.autocapitalize = 'off';
+  input.spellcheck = false;
+  input.setAttribute('aria-label', 'Domain, IP or IP range');
+  const details = document.createElement('details');
+  const summary = document.createElement('summary');
+  const menu = document.createElement('div');
+  menu.className = 'menu';
+  details.append(summary, menu);
+  const remove = document.createElement('button');
+  remove.type = 'button';
+  remove.className = 'icon';
+  remove.textContent = '×';
+  remove.setAttribute('aria-label', 'Remove rule');
+  const show = (note) => {
+    const cc = row.rule.country;
+    summary.replaceChildren();
+    if (cc) {
+      const image = new Image(24, 16);
+      image.alt = '';
+      image.src = flagUrl(cc);
+      summary.append(image);
+    }
+    summary.append((cc ? names.of(cc) : 'Country') + (note ? ' · ' + note : ''));
+  };
+  remove.onclick = () => {
+    row.remove();
+    $('rules').hidden = !$('rules').children.length;
+    say('Press Save to apply');
+  };
+  buildMenu(details, menu, countries, async (cc) => {
+    const id = (row.run || 0) + 1;
+    row.run = id;
+    row.rule = { country: cc, proxies: [] };
+    const alive = () => row.isConnected && row.run === id;
+    show('…');
+    try {
+      const found = await testList(cc, alive, (items, done, total) => show(done + '/' + total));
+      if (!alive()) return;
+      row.rule.proxies = found.slice(0, 3).map((r) => r.address);
+      show(row.rule.proxies.length ? row.rule.proxies.length + ' IP' : 'no working IP');
+      if (row.rule.proxies.length) say('Press Save to apply');
+    } catch {
+      if (alive()) show('list failed');
+    }
+  });
+  show(row.rule.proxies.length ? row.rule.proxies.length + ' IP' : '');
+  row.append(input, details, remove);
+  $('rules').append(row);
+  $('rules').hidden = false;
+};
+
+const saveRules = async () => {
+  const rules = [...$('rules').children].map((row) => ({ pattern: row.querySelector('input').value.trim(), country: row.rule.country, proxies: row.rule.proxies }));
+  if (rules.some((r) => !r.pattern || !r.proxies.length)) return say('Each rule needs a target and a tested country', 'bad');
+  try {
+    await api('/admin/rules', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ rules }) });
+    say('Saved', 'ok');
+  } catch {
+    say("Couldn't save rules. Check each domain, IP or range.", 'bad');
   }
 };
 
@@ -529,7 +685,14 @@ const render = () => {
   }));
 };
 
-$('save').onclick = save;
+$('save').onclick = async () => {
+  if (await save() && rulesLoaded) await saveRules();
+};
+
+$('add').onclick = () => {
+  if (!rulesLoaded) return say('Rules are not loaded. Reload the page.', 'bad');
+  if ($('rules').children.length < 20) addRule();
+};
 
 $('country').onchange = async () => {
   const id = ++run;
@@ -548,27 +711,12 @@ $('country').onchange = async () => {
   meter(true, 0);
   say('Loading…');
   try {
-    const list = await api('/admin/list?cc=' + cc);
-    if (id !== run) return;
-    if (!list.length) {
-      meter(false);
-      say('No proxies listed for this country', 'bad');
-      return;
-    }
-    let next = 0, done = 0;
-    await Promise.all(Array.from({ length: 10 }, async () => {
-      while (next < list.length && id === run) {
-        const address = list[next++];
-        const ping = await api('/admin/ping?address=' + address).catch(() => null);
-        if (id !== run) return;
-        if (ping !== null) {
-          results.push({ address, ping });
-          render();
-        }
-        $('bar').value = ++done / list.length;
-        say(done + ' / ' + list.length + ' tested · ' + results.length + ' working');
-      }
-    }));
+    await testList(cc, () => id === run, (items, done, total) => {
+      results = items;
+      render();
+      $('bar').value = done / total;
+      say(done + ' / ' + total + ' tested · ' + items.length + ' working');
+    });
     if (id !== run) return;
     meter(false);
     if (!results.length) return say('No working IP found. Previous list kept.', 'bad');
@@ -590,6 +738,10 @@ if (typeof cached.pending === 'boolean') {
 }
 
 api('/admin/state').then((server) => {
+  if (Array.isArray(server.rules)) {
+    rulesLoaded = true;
+    server.rules.forEach(addRule);
+  }
   if (run) return;
   const serverCc = validCode(server.country?.code) ? server.country.code : '';
   const serverProxies = Array.isArray(server.proxies) ? server.proxies : [];
@@ -626,6 +778,15 @@ const countryInfo = (value) => {
 
 const savedProxies = async (env, fallback = PROXY_IPS) => (await env.KV?.get(KV_KEY, { type: 'json' }).catch(() => null)) ?? fallback;
 const savedCountry = async (env) => countryInfo(await env.KV?.get(KV_COUNTRY_KEY).catch(() => null));
+const savedRules = async (env) => {
+  try {
+    return (await env.KV?.get(KV_RULES_KEY, { type: 'json' })) ?? [];
+  } catch {
+    return null;
+  }
+};
+const validProxies = (list) => Array.isArray(list) && list.length <= MAX_PROXIES && list.every((a) => typeof a === 'string' && ADDRESS.test(a));
+const validRule = (rule) => parsePattern(rule?.pattern) && typeof rule.country === 'string' && validCountry(rule.country) && validProxies(rule.proxies) && rule.proxies.length > 0;
 const putCountry = (env, code) => (code ? env.KV.put(KV_COUNTRY_KEY, code) : env.KV.delete(KV_COUNTRY_KEY));
 
 const admin = async (request, { pathname, searchParams }, env) => {
@@ -640,14 +801,24 @@ const admin = async (request, { pathname, searchParams }, env) => {
     const list = isList ? body : body?.proxies;
     const raw = isList ? undefined : body?.country;
     const code = typeof raw === 'string' ? raw.toUpperCase() : raw;
-    if (!Array.isArray(list) || list.length > MAX_PROXIES || !list.every((a) => typeof a === 'string' && ADDRESS.test(a))) return status(400);
+    if (!validProxies(list)) return status(400);
     if (code !== undefined && code !== '' && !(typeof code === 'string' && validCountry(code))) return status(400);
     if (list.length) await env.KV.put(KV_KEY, JSON.stringify(list));
     else await env.KV.delete(KV_KEY);
-    proxyCache = list.length ? list : PROXY_IPS;
-    proxyExpires = Date.now() + PROXY_TTL_MS;
+    proxyStore.set(list.length ? list : null);
     if (code !== undefined) await putCountry(env, code);
     return json({ proxies: list, country: code === undefined ? await savedCountry(env) : countryInfo(code) });
+  }
+  if (pathname === '/admin/rules') {
+    if (method !== 'POST' || !isJson(request)) return status(405);
+    if (!env.KV) return status(503);
+    const rules = (await request.json().catch(() => null))?.rules;
+    if (!Array.isArray(rules) || rules.length > MAX_RULES || !rules.every(validRule)) return status(400);
+    const list = rules.map(({ pattern, country, proxies }) => ({ pattern: pattern.trim().toLowerCase(), country, proxies }));
+    if (list.length) await env.KV.put(KV_RULES_KEY, JSON.stringify(list));
+    else await env.KV.delete(KV_RULES_KEY);
+    ruleStore.set(list);
+    return json(list);
   }
   if (pathname === '/admin/country') {
     if (method === 'GET') return json(await savedCountry(env));
@@ -662,8 +833,8 @@ const admin = async (request, { pathname, searchParams }, env) => {
   if (method !== 'GET') return status(405);
   if (pathname === '/admin') return html(ADMIN_HTML);
   if (pathname === '/admin/state') {
-    const [proxies, country] = await Promise.all([savedProxies(env, []), savedCountry(env)]);
-    return json({ proxies, country, kv: !!env.KV });
+    const [proxies, country, rules] = await Promise.all([savedProxies(env, []), savedCountry(env), savedRules(env)]);
+    return json({ proxies, country, rules, kv: !!env.KV });
   }
   if (pathname === '/admin/list') {
     const code = searchParams.get('cc')?.toUpperCase();
