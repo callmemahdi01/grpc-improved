@@ -615,7 +615,7 @@ const addRule = (saved = { pattern: '', country: '', proxies: [] }) => {
   const card = create('div', { className: 'card' });
   const pattern = create('textarea', { rows: 2, dir: 'ltr', spellcheck: false, placeholder: '*.ir, youtube.com, 1.1.1.1', ariaLabel: 'Domains or IPs', value: saved.pattern });
   card.append(pattern);
-  const read = createRoute(card, [CUSTOM], saved);
+  const read = createRoute(card, [NONE, CUSTOM], saved);
   card.querySelector('.head').append(create('button', { type: 'button', className: 'remove', textContent: '×', ariaLabel: 'Remove rule', onclick: () => { card.remove(); say(); } }));
   card.read = () => {
     const route = read();
@@ -712,7 +712,7 @@ const saveRules = async (env, origin, { rules }) => {
     const items = typeof pattern === 'string' && pattern.length <= 2000 ? splitPatterns(pattern) : [];
     const bad = items.find((item) => !parsePattern(item));
     if (bad) return new Response(`invalid: ${bad}`, { status: 400 });
-    if (!items.length || (country !== '' && !COUNTRY.test(country)) || !validProxies(proxies) || !proxies.length) {
+    if (!items.length || (country !== '' && !COUNTRY.test(country)) || (country !== '' && !proxies.length) || !validProxies(proxies)) {
       return new Response('invalid country or IP list', { status: 400 });
     }
     list.push({ pattern: pattern.trim().toLowerCase(), country, proxies });
