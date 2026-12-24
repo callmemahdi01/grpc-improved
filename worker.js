@@ -16,7 +16,16 @@ const PATHS = new Set([`/${SERVICE_NAME}/Tun`, `/${SERVICE_NAME}/TunMulti`]);
 const CONFIG_PATH = `/${UUID}`;
 const ADMIN_PATH = '/admin';
 const IPV4 = /^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)$/;
-const ADDRESS = /^((?:\d{1,3}\.){3}\d{1,3}):(\d{1,5})$/;
+const HOSTNAME = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+const parseAddress = (value) => {
+  if (typeof value !== 'string') return null;
+  const match = /^([^:\s]+):(\d{1,5})$/.exec(value);
+  if (!match) return null;
+  const host = match[1];
+  const port = Number(match[2]);
+  if (port < 1 || port > 65535) return null;
+  return IPV4.test(host) || HOSTNAME.test(host) ? { host, port } : null;
+};
 const COUNTRY = /^[A-Z]{2}$/;
 const NO_STORE = { 'cache-control': 'no-store' };
 
@@ -115,8 +124,9 @@ const dialRoute = async (route, host, port) => {
     const [a, b, c, d] = (await resolveIPv4(host)).split('.');
     return open(`[${route}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}]`, port);
   }
-  const [ip, proxyPort] = route.split(':');
-  return open(ip, Number(proxyPort));
+  const target = parseAddress(route);
+  if (!target) throw new Error('invalid route');
+  return open(target.host, target.port);
 };
 
 const toNumber = (ip) => ip.split('.').reduce((total, part) => total * 256 + Number(part), 0);
@@ -497,6 +507,21 @@ const countries = 'AE AF AR AT AU BE BG BH BR CA CH CL CN CO CZ DE DK EG ES FI F
   .sort((a, b) => a.name.localeCompare(b.name, 'en'));
 const NONE = { value: 'none', name: 'No IP', icon: '🚫', search: 'no ip' };
 const CUSTOM = { value: 'custom', name: 'Custom', icon: '✏️', search: 'custom' };
+const PRESETS = [
+  ['us', 'USA, Google LLC, Tencent, Stark, Amazon Tech', 'nima.nscl.ir'],
+  ['tr', 'Turkey, Istanbul, Stark Industries, PQ Hosting', 'turk.radicalization.ir'],
+  ['ir', 'Across Iran, BPB LTD', 'bpb.yousef.isegaro.com'],
+  ['', 'Worldwide IPs 2', 'proxyip.cmliussss.net'],
+].map(([flag, name, host]) => ({
+  value: host,
+  name,
+  flag,
+  icon: flag ? '' : '🌎',
+  proxy: host + ':443',
+  search: (flag + ' ' + name + ' ' + host).toLowerCase(),
+}));
+const ROUTE_CHOICES = [NONE, CUSTOM, ...PRESETS];
+const presetOf = (list) => PRESETS.find((preset) => list.length === 1 && list[0].toLowerCase() === preset.proxy);
 const CACHE_KEY = 'admin_saved';
 
 const say = (text = '', tone = '') => {
@@ -512,7 +537,7 @@ const api = async (path, body) => {
 
 const iconOf = (choice) => {
   if (choice.icon) return create('span', { className: 'icon', textContent: choice.icon });
-  return create('img', { className: 'icon', alt: '', loading: 'lazy', src: 'https://flagcdn.com/w40/' + choice.value.toLowerCase() + '.png' });
+  return create('img', { className: 'icon', alt: '', loading: 'lazy', src: 'https://flagcdn.com/w40/' + (choice.flag || choice.value).toLowerCase() + '.png' });
 };
 
 const testCountry = async (code, alive, progress) => {
@@ -531,16 +556,17 @@ const testCountry = async (code, alive, progress) => {
 };
 
 const createRoute = (card, choices, saved) => {
-  let value = saved.country || (saved.proxies.length ? 'custom' : choices.includes(NONE) ? 'none' : '');
+  const savedPreset = presetOf(saved.proxies);
+  let value = saved.country || (saved.proxies.length ? (savedPreset ? savedPreset.value : 'custom') : choices.includes(NONE) ? 'none' : '');
   let proxies = saved.proxies;
   let run = 0;
   const head = create('div', { className: 'head' });
   const details = create('details');
   const summary = create('summary');
   const menu = create('div', { className: 'menu' });
-  const search = create('input', { type: 'search', placeholder: 'Search…', ariaLabel: 'Search country' });
+  const search = create('input', { type: 'search', placeholder: 'Search…', ariaLabel: 'Search country or preset' });
   const options = create('div', { className: 'options' });
-  const custom = create('textarea', { rows: 2, dir: 'ltr', spellcheck: false, placeholder: 'IP or IP:Port', ariaLabel: 'Proxy IPs in priority order', value: value === 'custom' ? proxies.join(String.fromCharCode(10)) : '' });
+  const custom = create('textarea', { rows: 2, dir: 'ltr', spellcheck: false, placeholder: 'IP or domain, optional :Port', ariaLabel: 'Proxy IPs or domains in priority order', value: value === 'custom' ? proxies.join(String.fromCharCode(10)) : '' });
 
   const show = (note) => {
     const choice = choices.concat(countries).find((c) => c.value === value);
@@ -560,6 +586,15 @@ const createRoute = (card, choices, saved) => {
     if (value === 'custom') return custom.focus();
     if (value === 'none') return;
     const alive = () => id === run && card.isConnected;
+    const preset = PRESETS.find((item) => item.value === value);
+    if (preset) {
+      proxies = [preset.proxy];
+      show();
+      api('/ping?address=' + encodeURIComponent(preset.proxy)).then((result) => {
+        if (alive()) show(result === null ? 'unreachable' : '✓');
+      }).catch(() => { if (alive()) show('failed'); });
+      return;
+    }
     show('…');
     try {
       const found = await testCountry(next, alive, show);
@@ -605,6 +640,7 @@ const createRoute = (card, choices, saved) => {
       const list = custom.value.split(/[\\s,;]+/).filter(Boolean).map((ip) => (ip.includes(':') ? ip : ip + ':443'));
       return list.length && list.length <= 10 ? { country: '', proxies: list } : null;
     }
+    if (PRESETS.some((item) => item.value === value)) return { country: '', proxies };
     return proxies.length ? { country: value, proxies } : null;
   };
 };
@@ -615,7 +651,7 @@ const addRule = (saved = { pattern: '', country: '', proxies: [] }) => {
   const card = create('div', { className: 'card' });
   const pattern = create('textarea', { rows: 2, dir: 'ltr', spellcheck: false, placeholder: '*.ir, youtube.com, 1.1.1.1', ariaLabel: 'Domains or IPs', value: saved.pattern });
   card.append(pattern);
-  const read = createRoute(card, [NONE, CUSTOM], saved);
+  const read = createRoute(card, ROUTE_CHOICES, saved);
   card.querySelector('.head').append(create('button', { type: 'button', className: 'remove', textContent: '×', ariaLabel: 'Remove rule', onclick: () => { card.remove(); say(); } }));
   card.read = () => {
     const route = read();
@@ -626,7 +662,7 @@ const addRule = (saved = { pattern: '', country: '', proxies: [] }) => {
 };
 
 const render = (state) => {
-  readDefault = createRoute($('default'), [NONE, CUSTOM], { country: state.country, proxies: state.proxies });
+  readDefault = createRoute($('default'), ROUTE_CHOICES, { country: state.country, proxies: state.proxies });
   state.rules.forEach(addRule);
 };
 
@@ -687,7 +723,7 @@ const json = (data) => Response.json(data, { headers: NO_STORE });
 const status = (code) => new Response(null, { status: code });
 const html = (body, cache = 'no-store') => new Response(body, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': cache } });
 
-const validProxies = (list) => Array.isArray(list) && list.length <= 10 && list.every((a) => typeof a === 'string' && ADDRESS.test(a));
+const validProxies = (list) => Array.isArray(list) && list.length <= 10 && list.every((a) => parseAddress(a));
 
 const save = async (env, key, value) => {
   if ((await env.KV.get(key)) === value) return;
@@ -712,8 +748,8 @@ const saveRules = async (env, origin, { rules }) => {
     const items = typeof pattern === 'string' && pattern.length <= 2000 ? splitPatterns(pattern) : [];
     const bad = items.find((item) => !parsePattern(item));
     if (bad) return new Response(`invalid: ${bad}`, { status: 400 });
-    if (!items.length || (country !== '' && !COUNTRY.test(country)) || (country !== '' && !proxies.length) || !validProxies(proxies)) {
-      return new Response('invalid country or IP list', { status: 400 });
+    if (!items.length || (country !== '' && !COUNTRY.test(country)) || !validProxies(proxies) || (country !== '' && !proxies.length)) {
+      return new Response('invalid country, IP or domain list', { status: 400 });
     }
     list.push({ pattern: pattern.trim().toLowerCase(), country, proxies });
   }
@@ -749,17 +785,17 @@ const listProxies = async (code) => {
   for (const line of (await res.text()).split('\n')) {
     const [ip, port = '443'] = line.trim().split(/[:\s]+/);
     const address = `${ip}:${port}`;
-    if (ADDRESS.test(address)) list.add(address);
+    if (parseAddress(address)) list.add(address);
   }
   return json([...list]);
 };
 
 const ping = async (address) => {
-  const match = address?.match(ADDRESS);
+  const match = parseAddress(address);
   if (!match) return status(400);
   const started = Date.now();
   try {
-    const socket = await open(match[1], Number(match[2]), 2000);
+    const socket = await open(match.host, match.port, 2000);
     const elapsed = Date.now() - started;
     socket.close().catch(noop);
     return json(elapsed);
