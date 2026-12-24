@@ -149,6 +149,12 @@ const parsePattern = (pattern) => {
   return /^(?=.*[a-z])[a-z0-9_-]+(\.[a-z0-9_-]+)*$/.test(domain) ? { domain } : null;
 };
 
+const parsePatterns = (text) => {
+  if (typeof text !== 'string' || text.length > 2000) return null;
+  const matchers = text.replace(/\s*-\s*/g, '-').split(/[\s,،]+/).filter(Boolean).map(parsePattern);
+  return matchers.length && matchers.every(Boolean) ? matchers : null;
+};
+
 const matchRule = (host, rules) => {
   const name = host.toLowerCase().replace(/\.$/, '');
   const number = IPV4.test(name) ? toNumber(name) : null;
@@ -177,10 +183,7 @@ const kvCache = (key, fallback, parse = (value) => value) => {
 };
 
 const proxyStore = kvCache(KV_KEY, PROXY_IPS);
-const ruleStore = kvCache(KV_RULES_KEY, [], (list) => list.flatMap(({ pattern, proxies }) => {
-  const matcher = parsePattern(pattern);
-  return matcher ? [{ ...matcher, proxies }] : [];
-}));
+const ruleStore = kvCache(KV_RULES_KEY, [], (list) => list.flatMap(({ pattern, proxies }) => (parsePatterns(pattern) ?? []).map((matcher) => ({ ...matcher, proxies }))));
 
 const dialRoute = async (route, host, port) => {
   if (!route) return open(host, port);
@@ -456,7 +459,8 @@ details img{width:24px;height:16px;flex:none;object-fit:cover;border-radius:3px}
 #rules:empty{display:none}
 .rule{grid-template-columns:minmax(0,1fr) 2rem;align-items:center}
 .rule details{grid-column:1/-1;grid-row:2}
-.remove{grid-column:2;grid-row:1;height:2rem;background:none;color:var(--muted);font-size:1.2rem}
+.rule textarea{min-height:5rem;grid-column:1;grid-row:1}
+.remove{grid-column:2;grid-row:1;align-self:start;height:2rem;background:none;color:var(--muted);font-size:1.2rem}
 .remove:hover{color:var(--bad)}
 #save{padding:0 2rem;height:2.5rem}
 progress{width:100%;height:4px;accent-color:var(--accent)}
@@ -611,9 +615,10 @@ const addRule = (saved = {}) => {
   const row = document.createElement('div');
   row.className = 'card rule';
   row.rule = { country: saved.country || '', proxies: saved.proxies || [] };
-  const input = document.createElement('input');
+  const input = document.createElement('textarea');
+  input.rows = 3;
   input.value = saved.pattern || '';
-  input.placeholder = '*.ir or 1.1.1.1';
+  input.placeholder = '*.ir, youtu.be' + NL + '1.1.1.1';
   input.dir = 'ltr';
   input.autocapitalize = 'off';
   input.spellcheck = false;
@@ -665,7 +670,7 @@ const addRule = (saved = {}) => {
 };
 
 const saveRules = async () => {
-  const rules = [...$('rules').children].map((row) => ({ pattern: row.querySelector('input').value.trim(), country: row.rule.country, proxies: row.rule.proxies }));
+  const rules = [...$('rules').children].map((row) => ({ pattern: row.querySelector('textarea').value.trim(), country: row.rule.country, proxies: row.rule.proxies }));
   if (rules.some((r) => !r.pattern || !r.proxies.length)) return say('Each rule needs a target and a tested country', 'bad');
   try {
     await api('/admin/rules', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ rules }) });
@@ -696,7 +701,7 @@ $('add').onclick = () => {
   if (!rulesLoaded) return say('Rules are not loaded. Reload the page.', 'bad');
   if ($('rules').children.length >= 20) return;
   addRule();
-  $('rules').lastElementChild.querySelector('input').focus();
+  $('rules').lastElementChild.querySelector('textarea').focus();
 };
 
 $('country').onchange = async () => {
@@ -791,7 +796,7 @@ const savedRules = async (env) => {
   }
 };
 const validProxies = (list) => Array.isArray(list) && list.length <= MAX_PROXIES && list.every((a) => typeof a === 'string' && ADDRESS.test(a));
-const validRule = (rule) => parsePattern(rule?.pattern) && typeof rule.country === 'string' && validCountry(rule.country) && validProxies(rule.proxies) && rule.proxies.length > 0;
+const validRule = (rule) => parsePatterns(rule?.pattern) && typeof rule.country === 'string' && validCountry(rule.country) && validProxies(rule.proxies) && rule.proxies.length > 0;
 const putCountry = (env, code) => (code ? env.KV.put(KV_COUNTRY_KEY, code) : env.KV.delete(KV_COUNTRY_KEY));
 
 const admin = async (request, { pathname, searchParams }, env) => {
