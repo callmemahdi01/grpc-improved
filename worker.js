@@ -271,7 +271,9 @@ const tunnel = async (request, writable, isWeb, env, origin) => {
         const source = socket.readable.getReader({ mode: 'byob' });
         let view = new Uint8Array(65536);
         for (;;) {
+          let started = Date.now();
           const { done, value } = await source.read(view);
+          const readMs = Date.now() - started;
           if (done) break;
           if (!received) {
             received = true;
@@ -279,11 +281,16 @@ const tunnel = async (request, writable, isWeb, env, origin) => {
             if (route) remember(goodRoutes, cacheKey, route, 1000);
             else goodRoutes.delete(cacheKey);
           }
+          started = Date.now();
           await out.write(encodeFrame(value, pad));
+          const writeMs = Date.now() - started;
+          if (readMs > 2000 || writeMs > 2000) console.log('stall', host, readMs, writeMs);
           pad = 0;
           view = new Uint8Array(value.buffer);
         }
-      } catch {}
+      } catch (error) {
+        if (!closed) console.log('down', host, error.message);
+      }
       if (received || closed || !replay || exhausted()) break;
       socket.close().catch(noop);
       let retried = false;
