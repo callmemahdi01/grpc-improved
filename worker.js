@@ -383,65 +383,36 @@ document.getElementById('copy').onclick = async () => {
 const ADMIN_HTML = `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Proxy Admin</title>
 <style>
-:root{color-scheme:light;--bg:#f5f6f8;--card:#fff;--text:#0f172a;--muted:#64748b;--faint:#94a3b8;--border:#e2e8f0;--border-2:#cbd5e1;--field:#f8fafc;--accent:#2563eb;--accent-h:#1d4ed8;--ring:rgba(37,99,235,.22);--ok:#16a34a;--bad:#dc2626}
+:root{color-scheme:light dark;--bg:#f6f7f9;--card:#fff;--text:#111827;--muted:#6b7280;--line:#e5e7eb;--accent:#2563eb;--ok:#16a34a;--mid:#b45309;--bad:#dc2626}
+@media (prefers-color-scheme:dark){:root{--bg:#0b0d12;--card:#14171f;--text:#e5e7eb;--muted:#9ca3af;--line:#272b36;--accent:#3b82f6;--ok:#4ade80;--mid:#fbbf24;--bad:#f87171}}
 *{box-sizing:border-box}
-body{margin:0;padding:2.5rem 1rem 3rem;background:radial-gradient(900px 360px at 50% -10%,#e6eefc,transparent),var(--bg);color:var(--text);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;font-size:15px;line-height:1.5}
-main{width:min(100%,40rem);margin:0 auto;display:grid;gap:1rem}
-header{padding:0 .25rem}
-header h1{margin:0;font-size:1.2rem;font-weight:650;letter-spacing:-.02em}
-.card{background:var(--card);border:1px solid rgba(15,23,42,.07);border-radius:1rem;padding:1.25rem;box-shadow:0 1px 2px rgba(16,24,40,.04),0 14px 34px -24px rgba(16,24,40,.28)}
-label,.card-title,.card-head h2{display:block;margin:0 0 .55rem;font-size:.78rem;font-weight:600;color:var(--muted);letter-spacing:.03em;text-transform:uppercase}
-.card-head{display:flex;align-items:center;justify-content:space-between;gap:1rem;margin-bottom:.55rem}
-.card-head h2{margin:0}
-.country-row{display:flex;align-items:center;gap:.65rem}
-#flag{width:30px;height:22px;object-fit:cover;border-radius:6px;border:1px solid var(--border);flex:none}
-select,textarea{font:inherit;color:var(--text);background:var(--field);border:1px solid var(--border);border-radius:.75rem;transition:border-color .15s,box-shadow .15s,background-color .15s}
-select{flex:1;min-width:0;appearance:none;padding:.65rem 2.4rem .65rem .9rem;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%2364748b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right .85rem center;cursor:pointer}
-textarea{display:block;width:100%;min-height:15rem;padding:.8rem .9rem;resize:vertical;font:13px/1.65 ui-monospace,SFMono-Regular,Consolas,monospace}
-select:hover,textarea:hover{border-color:var(--border-2)}
-select:focus,textarea:focus{outline:none;border-color:var(--accent);background-color:#fff;box-shadow:0 0 0 3px var(--ring)}
-.meter{margin-top:1rem}
-progress{display:block;width:100%;height:6px;border:0;border-radius:999px;overflow:hidden;background:#e2e8f0;appearance:none}
-progress::-webkit-progress-bar{background:#e2e8f0;border-radius:999px}
-progress::-webkit-progress-value{background:var(--accent);border-radius:999px;transition:width .2s ease}
-progress::-moz-progress-bar{background:var(--accent);border-radius:999px}
-#status{margin:.75rem 0 0;font-size:.85rem;color:var(--muted)}
+[hidden]{display:none!important}
+body{margin:0;padding:2rem .75rem;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,sans-serif}
+main{width:min(100%,26rem);margin:0 auto;padding:1rem;display:grid;gap:.75rem;background:var(--card);border:1px solid var(--line);border-radius:1rem}
+.row{display:flex;align-items:center;gap:.6rem}
+#flag{width:28px;height:20px;object-fit:cover;border-radius:4px}
+select,textarea,button{font:inherit;border-radius:.65rem}
+select,textarea{width:100%;min-width:0;padding:.65rem .75rem;background:var(--bg);color:var(--text);border:1px solid var(--line)}
+textarea{min-height:11rem;resize:vertical;font:13px/1.8 ui-monospace,Consolas,monospace}
+button{padding:.65rem;border:0;background:var(--accent);color:#fff;font-weight:600;cursor:pointer}
+button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+progress{width:100%;height:4px;accent-color:var(--accent)}
+#status{margin:0;text-align:center;font-size:.8rem;color:var(--muted)}
 #status:empty{display:none}
 #status[data-tone=ok]{color:var(--ok)}
 #status[data-tone=bad]{color:var(--bad)}
-button{font:inherit;font-size:.875rem;font-weight:600;padding:.5rem 1.1rem;border:0;border-radius:.65rem;background:var(--accent);color:#fff;cursor:pointer;transition:background .15s,opacity .15s,transform .05s}
-button:hover{background:var(--accent-h)}
-button:active{transform:translateY(1px)}
-button:focus-visible{outline:none;box-shadow:0 0 0 3px var(--ring)}
-button:disabled{opacity:.6;cursor:default;transform:none}
-table{width:100%;border-collapse:collapse;font-size:.875rem}
-th{padding:0 .5rem .5rem;font-size:.72rem;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:var(--faint);text-align:left;border-bottom:1px solid var(--border)}
-td{padding:.6rem .5rem;border-bottom:1px solid #f1f5f9}
-tbody tr:last-child td{border-bottom:0}
-th:last-child,td:last-child{text-align:right}
-th:first-child,td:first-child{width:3rem;padding-left:0;color:var(--faint)}
-td:nth-child(2){font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.82rem}
-.ping{display:inline-block;padding:.12rem .5rem;border-radius:999px;font-size:.78rem;font-weight:600;font-variant-numeric:tabular-nums}
-.ping.fast{color:#15803d;background:#dcfce7}.ping.mid{color:#b45309;background:#fef3c7}.ping.slow{color:#c2410c;background:#ffedd5}
-[hidden]{display:none!important}
-@media (max-width:480px){body{padding:1.25rem .75rem 2rem}.card{padding:1rem}}
+ol{margin:0;padding:0;list-style:none;max-height:16rem;overflow:auto;font:13px ui-monospace,Consolas,monospace}
+li{display:flex;justify-content:space-between;padding:.45rem .25rem;border-top:1px solid var(--line)}
+.fast{color:var(--ok)}.mid{color:var(--mid)}.slow{color:var(--bad)}
 </style>
 </head><body><main>
-<header><h1>Proxy Admin</h1></header>
-<section class="card">
-<label for="country">Country</label>
-<div class="country-row"><img id="flag" alt="" hidden><select id="country"><option value="">Select country</option></select></div>
-<div class="meter" id="meter" hidden><progress id="bar" value="0" max="1" aria-label="Test progress"></progress></div>
+<div class="row"><img id="flag" alt="" hidden><select id="country" aria-label="Country"><option value="">Select country</option></select></div>
+<div id="meter" hidden><progress id="bar" value="0" max="1" aria-label="Test progress"></progress></div>
+<textarea id="proxies" dir="ltr" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Proxy IPs" placeholder="IP:Port"></textarea>
+<button id="save" type="button">Save</button>
 <p id="status" role="status" aria-live="polite"></p>
-</section>
-<section class="card">
-<div class="card-head"><h2 id="proxies-label">Proxy IPs</h2><button id="save" type="button">Save</button></div>
-<textarea id="proxies" rows="8" spellcheck="false" autocapitalize="off" autocomplete="off" aria-labelledby="proxies-label" placeholder="IP:Port — one per line"></textarea>
-</section>
-<section class="card" id="results" hidden>
-<h2 class="card-title">Test results</h2>
-<table><thead><tr><th>#</th><th>IP:Port</th><th>Ping</th></tr></thead><tbody id="rows"></tbody></table>
-</section>
+<ol id="results" aria-label="Test results" hidden></ol>
 </main>
 <script>
 const MAX = 10;
@@ -523,16 +494,13 @@ const save = async () => {
 const render = () => {
   results.sort((a, b) => a.ping - b.ping);
   $('results').hidden = !results.length;
-  $('rows').replaceChildren(...results.map((r, i) => {
-    const tr = document.createElement('tr');
-    tr.insertCell().textContent = i + 1;
-    tr.insertCell().textContent = r.address;
-    const cell = tr.insertCell();
-    const pill = document.createElement('span');
-    pill.className = 'ping ' + (r.ping < 100 ? 'fast' : r.ping < 250 ? 'mid' : 'slow');
-    pill.textContent = r.ping + ' ms';
-    cell.append(pill);
-    return tr;
+  $('results').replaceChildren(...results.map((r) => {
+    const item = document.createElement('li');
+    const ping = document.createElement('span');
+    ping.className = r.ping < 100 ? 'fast' : r.ping < 250 ? 'mid' : 'slow';
+    ping.textContent = r.ping + ' ms';
+    item.append(r.address, ping);
+    return item;
   }));
 };
 
