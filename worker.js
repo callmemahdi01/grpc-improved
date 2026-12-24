@@ -432,11 +432,9 @@ const ADMIN_HTML = `<!DOCTYPE html>
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 body{margin:0;padding:2rem 1rem;background:var(--bg);color:var(--text);font:14px/1.5 system-ui,sans-serif}
-main{width:min(100%,56rem);margin:0 auto;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,22rem),1fr));gap:1rem;align-items:start}
-section{display:grid;gap:.75rem;padding:1rem;background:var(--card);border:1px solid var(--line);border-radius:1rem}
-header{display:flex;align-items:center;justify-content:space-between;min-height:2rem}
-h2{margin:0;font-size:.95rem}
-footer{grid-column:1/-1;display:flex;align-items:center;justify-content:flex-end;gap:1rem}
+#app{width:min(100%,28rem);margin:0 auto;display:grid;gap:.75rem}
+.card{display:grid;gap:.6rem;padding:1rem;background:var(--card);border:1px solid var(--line);border-radius:1rem}
+footer{display:flex;align-items:center;justify-content:flex-end;gap:1rem}
 input,textarea,summary,button{font:inherit;border-radius:.6rem}
 input,textarea,summary{width:100%;min-width:0;height:2.5rem;padding:0 .7rem;background:var(--field);color:var(--text);border:1px solid var(--line)}
 textarea{height:auto;min-height:12rem;padding:.7rem;resize:vertical;font:13px/1.8 ui-monospace,Consolas,monospace}
@@ -453,14 +451,13 @@ details img{width:24px;height:16px;flex:none;object-fit:cover;border-radius:3px}
 .menu{position:absolute;z-index:2;top:2.8rem;right:0;width:max(100%,14rem);max-height:15rem;overflow:auto;padding:.25rem;background:var(--card);border:1px solid var(--line);border-radius:.6rem;box-shadow:0 12px 28px -12px rgba(0,0,0,.25)}
 .menu button{width:100%;padding:.45rem .6rem;background:none;color:var(--text);font-weight:400}
 .menu button:hover{background:var(--bg)}
-#add{width:2rem;height:2rem;font-size:1.2rem;line-height:1}
-#rules{display:grid;gap:.5rem}
-.rule{display:grid;grid-template-columns:minmax(0,1fr) 7.5rem 2rem;gap:.4rem;align-items:center}
-.rule summary{padding:0 .5rem;gap:.35rem}
-.remove{height:2rem;background:none;color:var(--muted);font-size:1.2rem}
+#add{height:2.5rem;background:none;color:var(--accent);border:1px dashed var(--accent);font-size:1.3rem;line-height:1}
+#rules{display:grid;gap:.75rem}
+#rules:empty{display:none}
+.rule{grid-template-columns:minmax(0,1fr) 2rem;align-items:center}
+.rule details{grid-column:1/-1;grid-row:2}
+.remove{grid-column:2;grid-row:1;height:2rem;background:none;color:var(--muted);font-size:1.2rem}
 .remove:hover{color:var(--bad)}
-#empty{margin:0;padding:1.5rem 0;text-align:center;color:var(--muted)}
-#rules:not(:empty)+#empty{display:none}
 #save{padding:0 2rem;height:2.5rem}
 progress{width:100%;height:4px;accent-color:var(--accent)}
 #status{margin:0;flex:1;color:var(--muted)}
@@ -470,22 +467,18 @@ ol{margin:0;padding:0;list-style:none;max-height:12rem;overflow:auto;font:13px u
 li{display:flex;justify-content:space-between;padding:.4rem .25rem;border-top:1px solid var(--line)}
 .fast{color:var(--ok)}.mid{color:var(--mid)}.slow{color:var(--bad)}
 </style>
-</head><body><main>
-<section aria-labelledby="default-title">
-<header><h2 id="default-title">Default IP</h2></header>
+</head><body><div id="app">
+<div class="card">
 <details id="picker"><summary aria-label="Default country"><img id="flag" alt="" hidden><span id="label">No IP</span></summary><div id="menu" class="menu"></div></details>
 <select id="country" hidden><option value="" hidden>Manual list</option><option value="none">No IP</option></select>
 <div id="meter" hidden><progress id="bar" value="0" max="1" aria-label="Test progress"></progress></div>
-<textarea id="proxies" dir="ltr" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Proxy IPs" placeholder="Default: 104.168.76.144:443"></textarea>
+<textarea id="proxies" dir="ltr" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Default proxy IPs" placeholder="Default: 104.168.76.144:443"></textarea>
 <ol id="results" aria-label="Test results" hidden></ol>
-</section>
-<section aria-labelledby="rules-title">
-<header><h2 id="rules-title">Rules</h2><button id="add" type="button" aria-label="Add routing rule">+</button></header>
+</div>
 <div id="rules"></div>
-<p id="empty">No rules</p>
-</section>
+<button id="add" type="button" aria-label="Add routing rule">+</button>
 <footer><p id="status" role="status" aria-live="polite"></p><button id="save" type="button">Save</button></footer>
-</main>
+</div>
 <script>
 const MAX = 10;
 const NL = String.fromCharCode(10);
@@ -616,7 +609,7 @@ let rulesLoaded = false;
 
 const addRule = (saved = {}) => {
   const row = document.createElement('div');
-  row.className = 'rule';
+  row.className = 'card rule';
   row.rule = { country: saved.country || '', proxies: saved.proxies || [] };
   const input = document.createElement('input');
   input.value = saved.pattern || '';
@@ -644,8 +637,7 @@ const addRule = (saved = {}) => {
       image.src = flagUrl(cc);
       summary.append(image);
     }
-    summary.append(cc ? cc + (note ? ' · ' + note : '') : 'Country');
-    summary.title = cc ? names.of(cc) : '';
+    summary.append(cc ? names.of(cc) + (note ? ' · ' + note : '') : 'Country');
   };
   remove.onclick = () => {
     row.remove();
