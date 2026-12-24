@@ -381,8 +381,15 @@ const ADMIN_HTML = `<!DOCTYPE html>
 [hidden]{display:none!important}
 body{margin:0;padding:2rem .75rem;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,sans-serif}
 main{width:min(100%,26rem);margin:0 auto;padding:1rem;display:grid;gap:.75rem;background:var(--card);border:1px solid var(--line);border-radius:1rem}
-.row{display:flex;align-items:center;gap:.6rem}
-#flag{width:28px;height:20px;object-fit:cover;border-radius:4px}
+summary,#menu button{display:flex;align-items:center;gap:.6rem}
+summary{padding:.65rem .75rem;background:var(--bg);border:1px solid var(--line);border-radius:.65rem;cursor:pointer;list-style:none}
+summary::-webkit-details-marker{display:none}
+summary::after{content:"▾";margin-left:auto;color:var(--muted)}
+details img{width:24px;height:16px;object-fit:cover;border-radius:3px}
+#menu{max-height:15rem;overflow:auto;margin-top:.35rem;border:1px solid var(--line);border-radius:.65rem}
+#menu button{width:100%;padding:.5rem .75rem;background:none;color:var(--text);font-weight:400;border-radius:0}
+#menu button:hover{background:var(--bg)}
+#menu button:focus-visible{outline-offset:-2px}
 select,textarea,button{font:inherit;border-radius:.65rem}
 select,textarea{width:100%;min-width:0;padding:.65rem .75rem;background:var(--bg);color:var(--text);border:1px solid var(--line)}
 textarea{min-height:11rem;resize:vertical;font:13px/1.8 ui-monospace,Consolas,monospace}
@@ -399,7 +406,8 @@ li{display:flex;justify-content:space-between;padding:.45rem .25rem;border-top:1
 .fast{color:var(--ok)}.mid{color:var(--mid)}.slow{color:var(--bad)}
 </style>
 </head><body><main>
-<div class="row"><img id="flag" alt="" hidden><select id="country" aria-label="Country"><option value="" hidden>Manual list</option><option value="none">No IP</option></select></div>
+<details id="picker"><summary aria-label="Country"><img id="flag" alt="" hidden><span id="label">No IP</span></summary><div id="menu"></div></details>
+<select id="country" hidden><option value="" hidden>Manual list</option><option value="none">No IP</option></select>
 <div id="meter" hidden><progress id="bar" value="0" max="1" aria-label="Test progress"></progress></div>
 <textarea id="proxies" dir="ltr" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Proxy IPs" placeholder="Default: 104.168.76.144:443"></textarea>
 <button id="save" type="button">Save</button>
@@ -413,6 +421,29 @@ const $ = (id) => document.getElementById(id);
 const names = new Intl.DisplayNames(['en'], { type: 'region' });
 const codes = 'AE AF AR AT AU BE BG BH BR CA CH CL CN CO CZ DE DK EG ES FI FR GB GE GR HK HR HU ID IE IL IN IQ IR IS IT JP KE KR KW KZ LB MX MY NG NL NO NZ OM PE PH PK PL PT QA RO RS RU SA SE SG TH TR TW UA US VN ZA'.split(' ');
 codes.sort((a, b) => names.of(a).localeCompare(names.of(b), 'en')).forEach((c) => $('country').add(new Option(names.of(c), c)));
+const flagUrl = (cc) => 'https://flagcdn.com/w40/' + cc.toLowerCase() + '.png';
+[...$('country').options].filter((o) => !o.hidden).forEach((option) => {
+  const button = document.createElement('button');
+  button.type = 'button';
+  if (option.value !== 'none') {
+    const image = new Image(24, 16);
+    image.alt = '';
+    image.loading = 'lazy';
+    image.src = flagUrl(option.value);
+    button.append(image);
+  }
+  button.append(option.text);
+  button.onclick = () => {
+    $('picker').open = false;
+    if ($('country').value === option.value) return;
+    $('country').value = option.value;
+    $('country').onchange();
+  };
+  $('menu').append(button);
+});
+document.addEventListener('click', (e) => { if (!$('picker').contains(e.target)) $('picker').open = false; });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('picker').open = false; });
+const showLabel = () => { $('label').textContent = $('country').selectedOptions[0].text; };
 let results = [], run = 0;
 
 const say = (text = '', tone = '') => {
@@ -450,13 +481,14 @@ const showCountry = (cc) => {
     $('country').value = $('proxies').value.trim() ? '' : 'none';
     $('flag').hidden = true;
     $('flag').removeAttribute('src');
+    showLabel();
     return;
   }
   if (!$('country').querySelector('option[value="' + cc + '"]')) $('country').add(new Option(names.of(cc), cc));
   $('country').value = cc;
+  showLabel();
   $('flag').onerror = () => { $('flag').hidden = true; };
-  $('flag').src = 'https://flagcdn.com/w80/' + cc.toLowerCase() + '.png';
-  $('flag').alt = names.of(cc);
+  $('flag').src = flagUrl(cc);
   $('flag').hidden = false;
 };
 
