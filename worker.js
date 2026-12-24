@@ -11,7 +11,30 @@ const KV_COUNTRY_KEY = 'proxy_country';
 const KV_RULES_KEY = 'proxy_rules';
 const MAX_RULES = 20;
 const KV_ADS_KEY = 'block_ads';
-const ADS = new Set(['doubleclick.net','googlesyndication.com','googleadservices.com','adservice.google.com','2mdn.net','adnxs.com','appnexus.com','adsrvr.org','adform.net','amazon-adsystem.com','criteo.com','criteo.net','taboola.com','outbrain.com','pubmatic.com','rubiconproject.com','openx.net','smartadserver.com','advertising.com','media.net','bidswitch.net','casalemedia.com']);
+const ADS = new Set([
+  'doubleclick.net',
+  'googlesyndication.com',
+  'googleadservices.com',
+  'adservice.google.com',
+  '2mdn.net',
+  'adnxs.com',
+  'appnexus.com',
+  'adsrvr.org',
+  'adform.net',
+  'amazon-adsystem.com',
+  'criteo.com',
+  'criteo.net',
+  'taboola.com',
+  'outbrain.com',
+  'pubmatic.com',
+  'rubiconproject.com',
+  'openx.net',
+  'smartadserver.com',
+  'advertising.com',
+  'media.net',
+  'bidswitch.net',
+  'casalemedia.com',
+]);
 const MAX_PROXIES = 10;
 const MAX_REPLAY = 1 << 16;
 const MAX_FRAME = 1 << 20;
@@ -453,369 +476,247 @@ document.getElementById('copy').onclick = async () => {
 const ADMIN_HTML = `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Proxy Admin</title>
 <style>
-:root{color-scheme:light;--bg:#f4f5f7;--card:#fff;--field:#f8fafc;--text:#111827;--muted:#6b7280;--line:#e5e7eb;--accent:#2563eb;--ok:#15803d;--mid:#b45309;--bad:#dc2626}
+:root{color-scheme:light;--bg:#f4f5f7;--card:#fff;--text:#111827;--muted:#6b7280;--line:#e5e7eb;--accent:#2563eb;--bad:#dc2626;--ok:#15803d}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 body{margin:0;padding:2rem 1rem;background:var(--bg);color:var(--text);font:14px/1.5 system-ui,sans-serif}
-#app{width:min(100%,56rem);margin:0 auto;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.75rem;align-items:start}
-.column{display:grid;gap:.75rem}
-.wide{grid-column:1/-1}
-@media (max-width:640px){#app{grid-template-columns:minmax(0,1fr)}}
-.card.toggle{display:flex;align-items:center;justify-content:space-between;cursor:pointer}
-.toggle input{appearance:none;width:2.6rem;height:1.5rem;padding:0;border:0;border-radius:1rem;background:#cbd5e1;cursor:pointer;transition:background .15s}
+#app{max-width:26rem;margin:0 auto;display:grid;gap:.75rem}
+.card{display:grid;gap:.5rem;padding:.75rem;background:var(--card);border:1px solid var(--line);border-radius:1rem}
+input,textarea,summary,button{font:inherit;color:inherit;border-radius:.6rem}
+input,textarea,summary{width:100%;min-width:0;padding:.55rem .7rem;background:var(--card);border:1px solid var(--line)}
+textarea{resize:vertical;font:13px/1.7 ui-monospace,Consolas,monospace}
+button{border:0;background:none;cursor:pointer}
+button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.head{display:flex;gap:.5rem;align-items:center}
+details{position:relative;flex:1;min-width:0}
+summary,.options button{display:flex;align-items:center;gap:.6rem}
+summary{cursor:pointer;list-style:none}
+summary::-webkit-details-marker{display:none}
+summary::after{content:"▾";margin-left:auto;color:var(--muted)}
+.icon{width:24px;flex:none;text-align:center}
+img.icon{height:16px;object-fit:cover;border-radius:3px}
+.menu{position:absolute;z-index:2;inset:calc(100% + .3rem) 0 auto;padding:.35rem;background:var(--card);border:1px solid var(--line);border-radius:.75rem;box-shadow:0 14px 30px -12px rgba(0,0,0,.25)}
+.options{max-height:15rem;overflow:auto;margin-top:.25rem}
+.options button{width:100%;padding:.45rem .6rem;text-align:left}
+.options button:hover{background:var(--bg)}
+.remove{width:2rem;font-size:1.2rem;color:var(--muted)}
+.remove:hover{color:var(--bad)}
+#rules{display:grid;gap:.75rem}
+#rules:empty{display:none}
+#add{padding:.55rem;color:var(--accent);border:1px dashed var(--accent)}
+.toggle{display:flex;justify-content:space-between;align-items:center;cursor:pointer}
+.toggle input{appearance:none;width:2.6rem;height:1.5rem;padding:0;border:0;border-radius:1rem;background:#cbd5e1;cursor:pointer}
 .toggle input::before{content:"";display:block;width:1.2rem;height:1.2rem;margin:.15rem;border-radius:50%;background:#fff;transition:transform .15s}
 .toggle input:checked{background:var(--accent)}
 .toggle input:checked::before{transform:translateX(1.1rem)}
-.toggle input:disabled{opacity:.5}
-.card{display:grid;gap:.6rem;padding:1rem;background:var(--card);border:1px solid var(--line);border-radius:1rem}
-footer{display:flex;align-items:center;justify-content:flex-end;gap:1rem}
-input,textarea,summary,button{font:inherit;border-radius:.6rem}
-input,textarea,summary{width:100%;min-width:0;height:2.5rem;padding:0 .7rem;background:var(--field);color:var(--text);border:1px solid var(--line)}
-textarea{height:auto;min-height:12rem;padding:.7rem;resize:vertical;font:13px/1.8 ui-monospace,Consolas,monospace}
-input{font:13px ui-monospace,Consolas,monospace}
-button{border:0;cursor:pointer;background:var(--accent);color:#fff;font-weight:600}
-button:disabled{opacity:.5;cursor:default}
-:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
-details{position:relative;min-width:0}
-summary,.menu button{display:flex;align-items:center;gap:.5rem;white-space:nowrap}
-summary{cursor:pointer;list-style:none;overflow:hidden}
-summary::-webkit-details-marker{display:none}
-summary::after{content:"▾";margin-left:auto;color:var(--muted)}
-details img{width:24px;height:16px;flex:none;object-fit:cover;border-radius:3px}
-.menu{position:absolute;z-index:2;top:2.8rem;right:0;width:max(100%,14rem);max-height:15rem;overflow:auto;padding:.25rem;background:var(--card);border:1px solid var(--line);border-radius:.6rem;box-shadow:0 12px 28px -12px rgba(0,0,0,.25)}
-.menu button{width:100%;padding:.45rem .6rem;background:none;color:var(--text);font-weight:400}
-.menu button:hover{background:var(--bg)}
-#add{height:2.5rem;background:none;color:var(--accent);border:1px dashed var(--accent);font-size:1.3rem;line-height:1}
-#rules{display:grid;gap:.75rem}
-#rules:empty{display:none}
-.rule{grid-template-columns:minmax(0,1fr) 2rem;align-items:center}
-.rule details{grid-column:1/-1;grid-row:2}
-.rule textarea{min-height:5rem;grid-column:1;grid-row:1}
-.remove{grid-column:2;grid-row:1;align-self:start;height:2rem;background:none;color:var(--muted);font-size:1.2rem}
-.remove:hover{color:var(--bad)}
-#save{padding:0 2rem;height:2.5rem}
-progress{width:100%;height:4px;accent-color:var(--accent)}
-#status{margin:0;flex:1;color:var(--muted)}
+#save{padding:.7rem;background:var(--accent);color:#fff;font-weight:600}
+#status{margin:0;min-height:1.5em;text-align:center;color:var(--muted)}
 #status[data-tone=ok]{color:var(--ok)}
 #status[data-tone=bad]{color:var(--bad)}
-ol{margin:0;padding:0;list-style:none;max-height:12rem;overflow:auto;font:13px ui-monospace,Consolas,monospace}
-li{display:flex;justify-content:space-between;padding:.4rem .25rem;border-top:1px solid var(--line)}
-.fast{color:var(--ok)}.mid{color:var(--mid)}.slow{color:var(--bad)}
 </style>
 </head><body><div id="app">
-<div class="card">
-<details id="picker"><summary aria-label="Default country"><img id="flag" alt="" hidden><span id="label">No IP</span></summary><div id="menu" class="menu"></div></details>
-<select id="country" hidden><option value="" hidden>Manual list</option><option value="none">No IP</option></select>
-<div id="meter" hidden><progress id="bar" value="0" max="1" aria-label="Test progress"></progress></div>
-<textarea id="proxies" dir="ltr" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Default proxy IPs" placeholder="Default: 104.168.76.144:443"></textarea>
-<ol id="results" aria-label="Test results" hidden></ol>
-</div>
-<div class="column">
+<div class="card" id="default"><strong>🌐 All traffic</strong></div>
 <div id="rules"></div>
-<button id="add" type="button" aria-label="Add routing rule">+</button>
-</div>
-<label class="card toggle wide">Block ads<input id="ads" type="checkbox" role="switch" disabled></label>
-<footer class="wide"><p id="status" role="status" aria-live="polite"></p><button id="save" type="button">Save</button></footer>
+<button id="add" type="button">+ Add rule</button>
+<label class="card toggle">🛡️ Block ads<input id="ads" type="checkbox" role="switch" disabled></label>
+<button id="save" type="button" disabled>Save</button>
+<p id="status" role="status" aria-live="polite"></p>
 </div>
 <script>
-const MAX = 10;
-const NL = String.fromCharCode(10);
 const $ = (id) => document.getElementById(id);
-const names = new Intl.DisplayNames(['en'], { type: 'region' });
-const codes = 'AE AF AR AT AU BE BG BH BR CA CH CL CN CO CZ DE DK EG ES FI FR GB GE GR HK HR HU ID IE IL IN IQ IR IS IT JP KE KR KW KZ LB MX MY NG NL NO NZ OM PE PH PK PL PT QA RO RS RU SA SE SG TH TR TW UA US VN ZA'.split(' ');
-codes.sort((a, b) => names.of(a).localeCompare(names.of(b), 'en')).forEach((c) => $('country').add(new Option(names.of(c), c)));
-const flagUrl = (cc) => 'https://flagcdn.com/w40/' + cc.toLowerCase() + '.png';
-const buildMenu = (details, menu, options, onPick) => options.forEach((option) => {
-  const button = document.createElement('button');
-  button.type = 'button';
-  if (option.value !== 'none') {
-    const image = new Image(24, 16);
-    image.alt = '';
-    image.loading = 'lazy';
-    image.src = flagUrl(option.value);
-    button.append(image);
-  }
-  button.append(option.text);
-  button.onclick = () => {
-    details.open = false;
-    onPick(option.value);
-  };
-  menu.append(button);
-});
-const countries = [...$('country').options].filter((o) => !o.hidden && o.value !== 'none');
-buildMenu($('picker'), $('menu'), [...$('country').options].filter((o) => !o.hidden), (value) => {
-  if ($('country').value === value) return;
-  $('country').value = value;
-  $('country').onchange();
-});
-const closeMenus = (keep) => document.querySelectorAll('details[open]').forEach((d) => { if (!d.contains(keep)) d.open = false; });
-document.addEventListener('click', (e) => closeMenus(e.target));
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenus(null); });
-const showLabel = () => { $('label').textContent = $('country').selectedOptions[0].text; };
-let results = [], run = 0;
+const create = (tag, props) => Object.assign(document.createElement(tag), props);
+const english = new Intl.DisplayNames(['en'], { type: 'region' });
+const persian = new Intl.DisplayNames(['fa'], { type: 'region' });
+const countries = 'AE AF AR AT AU BE BG BH BR CA CH CL CN CO CZ DE DK EG ES FI FR GB GE GR HK HR HU ID IE IL IN IQ IR IS IT JP KE KR KW KZ LB MX MY NG NL NO NZ OM PE PH PK PL PT QA RO RS RU SA SE SG TH TR TW UA US VN ZA'.split(' ')
+  .map((code) => ({ value: code, name: english.of(code), search: (code + ' ' + english.of(code) + ' ' + persian.of(code)).toLowerCase() }))
+  .sort((a, b) => a.name.localeCompare(b.name, 'en'));
+const NONE = { value: 'none', name: 'No IP', icon: '🚫', search: 'no ip' };
+const CUSTOM = { value: 'custom', name: 'Custom', icon: '✏️', search: 'custom' };
+const CACHE_KEY = 'admin_saved';
 
 const say = (text = '', tone = '') => {
   $('status').textContent = text;
   $('status').dataset.tone = tone;
 };
 
-const meter = (show, value = 0) => {
-  $('meter').hidden = !show;
-  $('bar').value = value;
-};
-
-const api = async (path, options) => {
-  const res = await fetch(path, options);
+const api = async (path, body) => {
+  const res = await fetch(path, body && { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
   if (!res.ok) throw new Error((res.status + ' ' + await res.text()).trim());
   return res.json();
 };
 
-const CACHE_KEY = 'admin_state';
-const CACHE_TTL = 120000;
-const validCode = (c) => typeof c === 'string' && /^[A-Z]{2}$/.test(c);
-const readCache = () => {
-  try {
-    const state = JSON.parse(localStorage.getItem(CACHE_KEY));
-    return state && typeof state === 'object' ? state : {};
-  } catch { return {}; }
-};
-const writeCache = (state, pending) => {
-  try { localStorage.setItem(CACHE_KEY, JSON.stringify({ ...state, savedAt: Date.now(), pending })); } catch {}
-};
-const cachedList = (state) => Array.isArray(state.proxies) ? state.proxies.filter((a) => typeof a === 'string') : [];
-
-const showCountry = (cc) => {
-  if (!validCode(cc)) {
-    $('country').value = $('proxies').value.trim() ? '' : 'none';
-    $('flag').hidden = true;
-    $('flag').removeAttribute('src');
-    showLabel();
-    return;
-  }
-  if (!$('country').querySelector('option[value="' + cc + '"]')) $('country').add(new Option(names.of(cc), cc));
-  $('country').value = cc;
-  showLabel();
-  $('flag').onerror = () => { $('flag').hidden = true; };
-  $('flag').src = flagUrl(cc);
-  $('flag').hidden = false;
+const iconOf = (choice) => {
+  if (choice.icon) return create('span', { className: 'icon', textContent: choice.icon });
+  return create('img', { className: 'icon', alt: '', loading: 'lazy', src: 'https://flagcdn.com/w40/' + choice.value.toLowerCase() + '.png' });
 };
 
-const saveCountry = async (country) => {
-  try {
-    const saved = await api('/admin/country', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ country }) });
-    writeCache({ country: validCode(saved.code) ? saved.code : '', proxies: $('proxies').value.split(NL).map((s) => s.trim()).filter(Boolean) }, true);
-    return saved;
-  } catch { return null; }
-};
-
-const save = async () => {
-  const list = $('proxies').value.split(NL).map((s) => s.trim()).filter(Boolean);
-  const country = validCode($('country').value) ? $('country').value : '';
-  $('save').disabled = true;
-  try {
-    const state = await api('/admin/proxies', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ proxies: list, country }) });
-    writeCache({ proxies: list, country: validCode(state?.country?.code) ? state.country.code : country }, true);
-    showCountry(country);
-    say('Saved', 'ok');
-    return true;
-  } catch {
-    say("Couldn't save. Check the IP:Port list and KV binding.", 'bad');
-    return false;
-  } finally {
-    $('save').disabled = false;
-  }
-};
-
-const testList = async (cc, alive, onProgress) => {
-  const list = await api('/admin/list?cc=' + cc);
+const testCountry = async (code, alive, progress) => {
+  const list = await api('/admin/list?cc=' + code);
   const found = [];
   let next = 0, done = 0;
   await Promise.all(Array.from({ length: 10 }, async () => {
     while (next < list.length && alive()) {
       const address = list[next++];
       const ping = await api('/admin/ping?address=' + address).catch(() => null);
-      if (!alive()) return;
       if (ping !== null) found.push({ address, ping });
-      found.sort((a, b) => a.ping - b.ping);
-      onProgress(found, ++done, list.length);
+      if (alive()) progress(++done + '/' + list.length);
     }
   }));
-  return found;
+  return found.sort((a, b) => a.ping - b.ping).slice(0, 10).map((r) => r.address);
 };
 
-let rulesLoaded = false;
+const createRoute = (card, choices, saved) => {
+  let value = saved.country || (saved.proxies.length ? 'custom' : choices.includes(NONE) ? 'none' : '');
+  let proxies = saved.proxies;
+  let run = 0;
+  const head = create('div', { className: 'head' });
+  const details = create('details');
+  const summary = create('summary');
+  const menu = create('div', { className: 'menu' });
+  const search = create('input', { type: 'search', placeholder: 'Search…', ariaLabel: 'Search country' });
+  const options = create('div', { className: 'options' });
+  const custom = create('textarea', { rows: 2, dir: 'ltr', spellcheck: false, placeholder: 'IP or IP:Port', ariaLabel: 'Proxy IPs in priority order', value: value === 'custom' ? proxies.join(String.fromCharCode(10)) : '' });
 
-const addRule = (saved = {}) => {
-  const row = document.createElement('div');
-  row.className = 'card rule';
-  row.rule = { country: saved.country || '', proxies: saved.proxies || [] };
-  const input = document.createElement('textarea');
-  input.rows = 3;
-  input.value = saved.pattern || '';
-  input.placeholder = '*.ir, youtu.be' + NL + '1.1.1.1';
-  input.dir = 'ltr';
-  input.autocapitalize = 'off';
-  input.spellcheck = false;
-  input.setAttribute('aria-label', 'Domain, IP or IP range');
-  const details = document.createElement('details');
-  const summary = document.createElement('summary');
-  const menu = document.createElement('div');
-  menu.className = 'menu';
-  details.append(summary, menu);
-  const remove = document.createElement('button');
-  remove.type = 'button';
-  remove.className = 'remove';
-  remove.textContent = '×';
-  remove.setAttribute('aria-label', 'Remove rule');
   const show = (note) => {
-    const cc = row.rule.country;
+    const choice = choices.concat(countries).find((c) => c.value === value);
     summary.replaceChildren();
-    if (cc) {
-      const image = new Image(24, 16);
-      image.alt = '';
-      image.src = flagUrl(cc);
-      summary.append(image);
-    }
-    summary.append(cc ? names.of(cc) + (note ? ' · ' + note : '') : 'Country');
+    if (choice) summary.append(iconOf(choice), choice.name + (note ? ' · ' + note : ''));
+    else summary.append(value || 'Select country');
+    custom.hidden = value !== 'custom';
   };
-  remove.onclick = () => {
-    row.remove();
-    say('Press Save to apply');
-  };
-  buildMenu(details, menu, countries, async (cc) => {
-    const id = (row.run || 0) + 1;
-    row.run = id;
-    row.rule = { country: cc, proxies: [] };
-    const alive = () => row.isConnected && row.run === id;
+
+  const pick = async (next) => {
+    details.open = false;
+    value = next;
+    proxies = [];
+    const id = ++run;
+    say();
+    show();
+    if (value === 'custom') return custom.focus();
+    if (value === 'none') return;
+    const alive = () => id === run && card.isConnected;
     show('…');
     try {
-      const found = await testList(cc, alive, (items, done, total) => show(done + '/' + total));
+      const found = await testCountry(next, alive, show);
       if (!alive()) return;
-      row.rule.proxies = found.slice(0, 3).map((r) => r.address);
-      show(row.rule.proxies.length ? row.rule.proxies.length : '✕');
-      if (row.rule.proxies.length) say('Press Save to apply');
+      proxies = found;
+      show(found.length ? '✓' : 'no working IP');
     } catch {
-      if (alive()) show('✕');
+      if (alive()) show('failed');
     }
+  };
+
+  const buttons = choices.concat(countries).map((choice) => {
+    const button = create('button', { type: 'button', onclick: () => pick(choice.value) });
+    button.append(iconOf(choice), choice.name);
+    return { button, search: choice.search };
   });
-  show(row.rule.proxies.length ? row.rule.proxies.length : '');
-  row.append(input, details, remove);
-  $('rules').append(row);
+  options.append(...buttons.map((b) => b.button));
+
+  search.oninput = () => {
+    const query = search.value.trim().toLowerCase();
+    buttons.forEach((b) => { b.button.hidden = !b.search.includes(query); });
+  };
+  search.onkeydown = (event) => {
+    if (event.key !== 'Enter') return;
+    buttons.find((b) => !b.button.hidden)?.button.click();
+  };
+  details.ontoggle = () => {
+    if (!details.open) return;
+    search.value = '';
+    search.oninput();
+    search.focus();
+  };
+
+  menu.append(search, options);
+  details.append(summary, menu);
+  head.append(details);
+  card.append(head, custom);
+  show();
+
+  return () => {
+    if (value === 'none') return { country: '', proxies: [] };
+    if (value === 'custom') {
+      const list = custom.value.split(/[\\s,;\\u060c]+/).filter(Boolean).map((ip) => (ip.includes(':') ? ip : ip + ':443'));
+      return list.length && list.length <= 10 ? { country: '', proxies: list } : null;
+    }
+    return proxies.length ? { country: value, proxies } : null;
+  };
 };
 
-const saveRules = async () => {
-  const rules = [...$('rules').children].map((row) => ({ pattern: row.querySelector('textarea').value.trim(), country: row.rule.country, proxies: row.rule.proxies }));
-  if (rules.some((r) => !r.pattern || !r.proxies.length)) return say('Each rule needs a target and a tested country', 'bad');
-  try {
-    await api('/admin/rules', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ rules }) });
-    say('Saved', 'ok');
-  } catch (error) {
-    say("Couldn't save rules: " + error.message, 'bad');
-  }
+let readDefault;
+
+const addRule = (saved = { pattern: '', country: '', proxies: [] }) => {
+  const card = create('div', { className: 'card' });
+  const pattern = create('textarea', { rows: 2, dir: 'ltr', spellcheck: false, placeholder: '*.ir, youtube.com, 1.1.1.1', ariaLabel: 'Domains or IPs', value: saved.pattern });
+  card.append(pattern);
+  const read = createRoute(card, [CUSTOM], saved);
+  card.querySelector('.head').append(create('button', { type: 'button', className: 'remove', textContent: '×', ariaLabel: 'Remove rule', onclick: () => { card.remove(); say(); } }));
+  card.read = () => {
+    const route = read();
+    return route && pattern.value.trim() ? { pattern: pattern.value.trim(), ...route } : null;
+  };
+  $('rules').append(card);
+  return pattern;
 };
 
-const render = () => {
-  results.sort((a, b) => a.ping - b.ping);
-  $('results').hidden = !results.length;
-  $('results').replaceChildren(...results.map((r) => {
-    const item = document.createElement('li');
-    const ping = document.createElement('span');
-    ping.className = r.ping < 100 ? 'fast' : r.ping < 250 ? 'mid' : 'slow';
-    ping.textContent = r.ping + ' ms';
-    item.append(r.address, ping);
-    return item;
-  }));
-};
-
-$('save').onclick = async () => {
-  if (await save() && rulesLoaded) await saveRules();
-};
-
-$('ads').onchange = async () => {
-  const toggle = $('ads');
-  toggle.disabled = true;
-  try {
-    await api('/admin/ads', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ enabled: toggle.checked }) });
-    say('Saved', 'ok');
-  } catch {
-    toggle.checked = !toggle.checked;
-    say("Couldn't save ad blocking", 'bad');
-  } finally {
-    toggle.disabled = false;
-  }
+const render = (state) => {
+  readDefault = createRoute($('default'), [NONE, CUSTOM], { country: state.country, proxies: state.proxies });
+  state.rules.forEach(addRule);
 };
 
 $('add').onclick = () => {
-  if (!rulesLoaded) return say('Rules are not loaded. Reload the page.', 'bad');
-  if ($('rules').children.length >= 20) return;
-  addRule();
-  $('rules').lastElementChild.querySelector('textarea').focus();
+  if (readDefault && $('rules').children.length < 20) addRule().focus();
 };
 
-$('country').onchange = async () => {
-  const id = ++run;
-  const cc = $('country').value;
-  results = [];
-  render();
-  if (cc === 'none') {
-    $('proxies').value = '';
-    showCountry('');
-    meter(false);
-    await save();
-    return;
-  }
-  showCountry(cc);
-  saveCountry(cc);
-  meter(true, 0);
-  say('Loading…');
+$('save').onclick = async () => {
+  const route = readDefault();
+  const rules = [...$('rules').children].map((card) => card.read());
+  if (!route || rules.includes(null)) return say('Complete each selection first', 'bad');
+  $('save').disabled = true;
+  say('Saving…');
   try {
-    await testList(cc, () => id === run, (items, done, total) => {
-      results = items;
-      render();
-      $('bar').value = done / total;
-      say(done + ' / ' + total + ' tested · ' + items.length + ' working');
-    });
-    if (id !== run) return;
-    meter(false);
-    if (!results.length) return say('No working IP found. Previous list kept.', 'bad');
-    $('proxies').value = results.slice(0, MAX).map((r) => r.address).join(NL);
-    await save();
-  } catch {
-    if (id !== run) return;
-    meter(false);
-    say("Couldn't load this country's list", 'bad');
+    await api('/admin/proxies', route);
+    await api('/admin/rules', { rules });
+    try { localStorage.setItem(CACHE_KEY, JSON.stringify({ ...route, rules, at: Date.now() })); } catch {}
+    say('Saved', 'ok');
+  } catch (error) {
+    say("Couldn't save: " + error.message, 'bad');
+  } finally {
+    $('save').disabled = false;
   }
 };
 
-const cached = readCache();
-const cachedCc = validCode(cached.country) ? cached.country : '';
-const pending = cached.pending === true && Date.now() - Number(cached.savedAt) < CACHE_TTL;
-if (typeof cached.pending === 'boolean') {
-  $('proxies').value = cachedList(cached).join(NL);
-  showCountry(cachedCc);
-}
+$('ads').onchange = async () => {
+  $('ads').disabled = true;
+  try {
+    await api('/admin/ads', { enabled: $('ads').checked });
+    say('Saved', 'ok');
+  } catch {
+    $('ads').checked = !$('ads').checked;
+    say("Couldn't save ad blocking", 'bad');
+  } finally {
+    $('ads').disabled = false;
+  }
+};
+
+const closeMenus = (keep) => document.querySelectorAll('details[open]').forEach((d) => { if (!d.contains(keep)) d.open = false; });
+document.addEventListener('click', (event) => closeMenus(event.target));
+document.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeMenus(null); });
 
 api('/admin/state').then((server) => {
-  $('ads').checked = server.ads === true;
-  $('ads').disabled = server.kv === false;
-  if (Array.isArray(server.rules)) {
-    rulesLoaded = true;
-    server.rules.forEach(addRule);
-  }
-  if (run) return;
-  const serverCc = validCode(server.country?.code) ? server.country.code : '';
-  const serverProxies = Array.isArray(server.proxies) ? server.proxies : [];
-  if (pending) {
-    if (serverCc === cachedCc && serverProxies.join(NL) === cachedList(cached).join(NL)) writeCache({ country: serverCc, proxies: serverProxies }, false);
-    return;
-  }
-  $('proxies').value = serverProxies.join(NL);
-  showCountry(serverCc);
-  if (server.kv === false) say('KV binding is missing — saving is disabled', 'bad');
-  else writeCache({ country: serverCc, proxies: serverProxies }, false);
-}).catch(() => {
-  if (!run && typeof cached.pending !== 'boolean') say("Couldn't load saved settings", 'bad');
-});
+  if (!Array.isArray(server.rules)) throw new Error('rules');
+  let recent = null;
+  try {
+    const cached = JSON.parse(localStorage.getItem(CACHE_KEY));
+    if (cached && Date.now() - cached.at < 120000) recent = cached;
+  } catch {}
+  render(recent || { country: server.country.code, proxies: server.proxies, rules: server.rules });
+  $('ads').checked = server.ads;
+  $('ads').disabled = $('save').disabled = !server.kv;
+  if (!server.kv) say('KV binding is missing', 'bad');
+}).catch(() => say("Couldn't load settings. Reload the page.", 'bad'));
 </script></body></html>`;
 
 const NO_STORE = { 'cache-control': 'no-store' };
@@ -847,7 +748,7 @@ const savedRules = async (env) => {
 };
 const savedAds = async (env) => (await env.KV?.get(KV_ADS_KEY, { type: 'json' }).catch(() => null)) === true;
 const validProxies = (list) => Array.isArray(list) && list.length <= MAX_PROXIES && list.every((a) => typeof a === 'string' && ADDRESS.test(a));
-const validRule = (rule) => parsePatterns(rule?.pattern) && typeof rule.country === 'string' && validCountry(rule.country) && validProxies(rule.proxies) && rule.proxies.length > 0;
+const validRule = (rule) => parsePatterns(rule?.pattern) && (rule.country === '' || (typeof rule.country === 'string' && validCountry(rule.country))) && validProxies(rule.proxies) && rule.proxies.length > 0;
 const putCountry = (env, code) => (code ? env.KV.put(KV_COUNTRY_KEY, code) : env.KV.delete(KV_COUNTRY_KEY));
 
 const admin = async (request, { pathname, searchParams }, env) => {
