@@ -2,15 +2,8 @@ import { connect } from 'cloudflare:sockets';
 
 const UUID = '00000000-0000-4000-8000-000000000000';
 const SERVICE_NAME = 'grpc';
-const PROXY_IPS = [
-  '107.189.2.206:8443',
-  '159.60.146.81:443',
-  '159.60.146.82:443',
-  '185.65.151.81:443',
-  '178.20.208.255:8443',
-  '111.88.227.71:2053',
-];
-const NAT64_PREFIXES = ['2a00:1098:2b::', '2a01:4f8:c2c:123f:64::', '2a01:4f9:c010:3f02:64::'];
+const PROXY_IPS = ['104.168.76.144:443'];
+const NAT64_PREFIXES = ['2a00:1098:2b::', '2a00:1098:2c:1::', '2a01:4f8:c2c:123f:64::', '2a01:4f9:c010:3f02:64::'];
 const CONNECT_TIMEOUT_MS = 3000;
 const PING_TIMEOUT_MS = 2000;
 const KV_KEY = 'proxy_ips';
@@ -383,8 +376,7 @@ document.getElementById('copy').onclick = async () => {
 const ADMIN_HTML = `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Proxy Admin</title>
 <style>
-:root{color-scheme:light dark;--bg:#f6f7f9;--card:#fff;--text:#111827;--muted:#6b7280;--line:#e5e7eb;--accent:#2563eb;--ok:#16a34a;--mid:#b45309;--bad:#dc2626}
-@media (prefers-color-scheme:dark){:root{--bg:#0b0d12;--card:#14171f;--text:#e5e7eb;--muted:#9ca3af;--line:#272b36;--accent:#3b82f6;--ok:#4ade80;--mid:#fbbf24;--bad:#f87171}}
+:root{color-scheme:light;--bg:#f6f7f9;--card:#fff;--text:#111827;--muted:#6b7280;--line:#e5e7eb;--accent:#2563eb;--ok:#16a34a;--mid:#b45309;--bad:#dc2626}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 body{margin:0;padding:2rem .75rem;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,sans-serif}
@@ -407,9 +399,9 @@ li{display:flex;justify-content:space-between;padding:.45rem .25rem;border-top:1
 .fast{color:var(--ok)}.mid{color:var(--mid)}.slow{color:var(--bad)}
 </style>
 </head><body><main>
-<div class="row"><img id="flag" alt="" hidden><select id="country" aria-label="Country"><option value="">Select country</option></select></div>
+<div class="row"><img id="flag" alt="" hidden><select id="country" aria-label="Country"><option value="" hidden>Manual list</option><option value="none">No IP</option></select></div>
 <div id="meter" hidden><progress id="bar" value="0" max="1" aria-label="Test progress"></progress></div>
-<textarea id="proxies" dir="ltr" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Proxy IPs" placeholder="IP:Port"></textarea>
+<textarea id="proxies" dir="ltr" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Proxy IPs" placeholder="Default: 104.168.76.144:443"></textarea>
 <button id="save" type="button">Save</button>
 <p id="status" role="status" aria-live="polite"></p>
 <ol id="results" aria-label="Test results" hidden></ol>
@@ -455,7 +447,7 @@ const cachedList = (state) => Array.isArray(state.proxies) ? state.proxies.filte
 
 const showCountry = (cc) => {
   if (!validCode(cc)) {
-    $('country').value = '';
+    $('country').value = $('proxies').value.trim() ? '' : 'none';
     $('flag').hidden = true;
     $('flag').removeAttribute('src');
     return;
@@ -478,11 +470,12 @@ const saveCountry = async (country) => {
 
 const save = async () => {
   const list = $('proxies').value.split(NL).map((s) => s.trim()).filter(Boolean);
-  const country = $('country').value;
+  const country = validCode($('country').value) ? $('country').value : '';
   $('save').disabled = true;
   try {
     const state = await api('/admin/proxies', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ proxies: list, country }) });
     writeCache({ proxies: list, country: validCode(state?.country?.code) ? state.country.code : country }, true);
+    showCountry(country);
     say('Saved', 'ok');
   } catch {
     say("Couldn't save. Check the IP:Port list and KV binding.", 'bad');
@@ -511,14 +504,15 @@ $('country').onchange = async () => {
   const cc = $('country').value;
   results = [];
   render();
-  showCountry(cc);
-  const savingCountry = saveCountry(cc);
-  if (!cc) {
+  if (cc === 'none') {
+    $('proxies').value = '';
+    showCountry('');
     meter(false);
-    say();
-    await savingCountry;
+    await save();
     return;
   }
+  showCountry(cc);
+  saveCountry(cc);
   meter(true, 0);
   say('Loading…');
   try {
@@ -598,7 +592,7 @@ const countryInfo = (value) => {
   return { code, name };
 };
 
-const savedProxies = async (env) => (await env.KV?.get(KV_KEY, { type: 'json' }).catch(() => null)) ?? PROXY_IPS;
+const savedProxies = async (env, fallback = PROXY_IPS) => (await env.KV?.get(KV_KEY, { type: 'json' }).catch(() => null)) ?? fallback;
 const savedCountry = async (env) => countryInfo(await env.KV?.get(KV_COUNTRY_KEY).catch(() => null));
 const putCountry = (env, code) => (code ? env.KV.put(KV_COUNTRY_KEY, code) : env.KV.delete(KV_COUNTRY_KEY));
 
@@ -614,10 +608,11 @@ const admin = async (request, { pathname, searchParams }, env) => {
     const list = isList ? body : body?.proxies;
     const raw = isList ? undefined : body?.country;
     const code = typeof raw === 'string' ? raw.toUpperCase() : raw;
-    if (!Array.isArray(list) || !list.length || list.length > MAX_PROXIES || !list.every((a) => typeof a === 'string' && ADDRESS.test(a))) return status(400);
+    if (!Array.isArray(list) || list.length > MAX_PROXIES || !list.every((a) => typeof a === 'string' && ADDRESS.test(a))) return status(400);
     if (code !== undefined && code !== '' && !(typeof code === 'string' && validCountry(code))) return status(400);
-    await env.KV.put(KV_KEY, JSON.stringify(list));
-    proxyCache = list;
+    if (list.length) await env.KV.put(KV_KEY, JSON.stringify(list));
+    else await env.KV.delete(KV_KEY);
+    proxyCache = list.length ? list : PROXY_IPS;
     proxyExpires = Date.now() + PROXY_TTL_MS;
     if (code !== undefined) await putCountry(env, code);
     return json({ proxies: list, country: code === undefined ? await savedCountry(env) : countryInfo(code) });
@@ -635,7 +630,7 @@ const admin = async (request, { pathname, searchParams }, env) => {
   if (method !== 'GET') return status(405);
   if (pathname === '/admin') return html(ADMIN_HTML);
   if (pathname === '/admin/state') {
-    const [proxies, country] = await Promise.all([savedProxies(env), savedCountry(env)]);
+    const [proxies, country] = await Promise.all([savedProxies(env, []), savedCountry(env)]);
     return json({ proxies, country, kv: !!env.KV });
   }
   if (pathname === '/admin/list') {
