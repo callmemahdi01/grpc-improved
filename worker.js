@@ -12,12 +12,324 @@ const PROXY_IPS = [
 ];
 const NAT64_PREFIXES = ['2a00:1098:2b::', '2a01:4f8:c2c:123f:64::', '2a01:4f9:c010:3f02:64::'];
 const CONNECT_TIMEOUT_MS = 3000;
+const PING_TIMEOUT_MS = 2000;
 const KV_KEY = 'proxy_ips';
 const KV_COUNTRY_KEY = 'proxy_country';
 const MAX_PROXIES = 10;
 const MAX_REPLAY = 1 << 16;
 const MAX_FRAME = 1 << 20;
 const READ_SIZE = 1 << 16;
+const PROXY_TTL_MS = 60000;
+const DNS_TTL_MS = 300000;
+const PROXY_LIST_URL = 'https://raw.githubusercontent.com/NiREvil/vless/main/sub/country_proxies/';
+const ADDRESS = /^((?:\d{1,3}\.){3}\d{1,3}):(\d{1,5})$/;
+const HTML_TYPE = 'text/html; charset=utf-8';
+
+const USER_ID = Uint8Array.from(UUID.replace(/-/g, '').match(/../g), (h) => parseInt(h, 16));
+const PATHS = new Set([`/${SERVICE_NAME}/Tun`, `/${SERVICE_NAME}/TunMulti`]);
+const decoder = new TextDecoder();
+const encoder = new TextEncoder();
+const goodRoutes = new Map();
+const dnsCache = new Map();
+let proxyCache;
+let proxyExpires = 0;
+let regionNames;
+
+const noop = () => {};
+
+const remember = (map, key, value, limit) => {
+  if (map.size >= limit && !map.has(key)) map.delete(map.keys().next().value);
+  map.set(key, value);
+};
+
+const encodeFrame = (data, pad) => {
+  const size = data.length + pad;
+  const body = size + (size < 128 ? 2 : size < 16384 ? 3 : 4);
+  const out = new Uint8Array(5 + body);
+  out[1] = body >>> 24;
+  out[2] = body >>> 16;
+  out[3] = body >>> 8;
+  out[4] = body;
+  out[5] = 10;
+  let i = 6;
+  let v = size;
+  for (; v >= 128; v >>>= 7) out[i++] = v | 128;
+  out[i++] = v;
+  out.set(data, i + pad);
+  return out;
+};
+
+const encodeTrailer = (code) => {
+  const text = encoder.encode(`grpc-status:${code}\r\n`);
+  return Uint8Array.of(0x80, 0, 0, 0, text.length, ...text);
+};
+
+const parseHeader = (d) => {
+  if (d.length < 22 || d[0] !== 0) return null;
+  for (let i = 0; i < 16; i++) if (d[i + 1] !== USER_ID[i]) return null;
+  let p = 18 + d[17];
+  if (p + 4 > d.length) return null;
+  const cmd = d[p];
+  const port = (d[p + 1] << 8) | d[p + 2];
+  const type = d[p + 3];
+  p += 4;
+  let host;
+  if (type === 1) {
+    if (p + 4 > d.length) return null;
+    host = `${d[p]}.${d[p + 1]}.${d[p + 2]}.${d[p + 3]}`;
+    p += 4;
+  } else if (type === 2) {
+    const length = d[p++];
+    if (!length || p + length > d.length) return null;
+    host = decoder.decode(d.subarray(p, p + length));
+    p += length;
+  } else if (type === 3) {
+    if (p + 16 > d.length) return null;
+    host = '[';
+    for (let i = 0; i < 16; i += 2) host += (i ? ':' : '') + ((d[p + i] << 8) | d[p + i + 1]).toString(16);
+    host += ']';
+    p += 16;
+  } else return null;
+  return { cmd, port, host, offset: p };
+};
+
+const open = async (hostname, port, timeout = CONNECT_TIMEOUT_MS) => {
+  const socket = connect({ hostname, port });
+  socket.closed.catch(noop);
+  let timer;
+  try {
+    await Promise.race([
+      socket.opened,
+      new Promise((_, reject) => { timer = setTimeout(reject, timeout, new Error('timeout')); }),
+    ]);
+    return socket;
+  } catch (error) {
+    socket.close().catch(noop);
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+const resolveIPv4 = async (host) => {
+  if (/^(\d{1,3}\.){3}\d{1,3}$/.test(host)) return host;
+  if (host.startsWith('[')) throw new Error('ipv6 target');
+  const hit = dnsCache.get(host);
+  if (hit && Date.now() < hit.expires) return hit.ip;
+  const res = await fetch(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(host)}&type=A`, {
+    headers: { accept: 'application/dns-json' },
+    signal: AbortSignal.timeout(CONNECT_TIMEOUT_MS),
+    cf: { cacheEverything: true, cacheTtl: 300 },
+  });
+  if (!res.ok) throw new Error('dns failed');
+  const ip = (await res.json()).Answer?.find((a) => a.type === 1)?.data;
+  if (!ip) throw new Error('no A record');
+  remember(dnsCache, host, { ip, expires: Date.now() + DNS_TTL_MS }, 500);
+  return ip;
+};
+
+const toNat64 = (prefix, ip) => {
+  const hex = ip.split('.').map((n) => Number(n).toString(16).padStart(2, '0')).join('');
+  return `[${prefix}${hex.slice(0, 4)}:${hex.slice(4)}]`;
+};
+
+const loadProxies = async (env) => {
+  if (Date.now() < proxyExpires) return proxyCache;
+  try {
+    proxyCache = (await env.KV?.get(KV_KEY, { type: 'json', cacheTtl: 60 })) ?? PROXY_IPS;
+    proxyExpires = Date.now() + PROXY_TTL_MS;
+  } catch {
+    proxyCache ??= PROXY_IPS;
+  }
+  return proxyCache;
+};
+
+const dialRoute = async (index, host, port, proxies) => {
+  if (!index) return open(host, port);
+  if (index <= proxies.length) {
+    const [ip, proxyPort] = proxies[index - 1].split(':');
+    return open(ip, Number(proxyPort));
+  }
+  return open(toNat64(NAT64_PREFIXES[index - proxies.length - 1], await resolveIPv4(host)), port);
+};
+
+const tunnel = async (request, writable, isWeb, env) => {
+  const out = writable.getWriter();
+  const reader = request.body.getReader();
+  let socket, writer, downlink, proxies;
+  let closed = false;
+  let ended = false;
+  let first = 0;
+  let route = 0;
+  let tries = 0;
+  let replay = [];
+  let replaySize = 0;
+  let queue = Promise.resolve();
+
+  const routeCount = () => (proxies ? 1 + proxies.length + NAT64_PREFIXES.length : 1);
+
+  const dial = async (host, port) => {
+    while (!closed) {
+      const count = routeCount();
+      if (tries < count) {
+        route = (first + tries++) % count;
+        try {
+          return await dialRoute(route, host, port, proxies);
+        } catch {}
+      } else if (!proxies) {
+        proxies = await loadProxies(env);
+      } else break;
+    }
+    throw new Error('no route');
+  };
+
+  const shutdown = async (code = 0) => {
+    if (closed) return;
+    closed = true;
+    socket?.close().catch(noop);
+    try {
+      if (isWeb) await out.write(encodeTrailer(code));
+      await out.close();
+    } catch {}
+    reader.cancel().catch(noop);
+  };
+  const fail = () => shutdown(13);
+  const enqueue = (task) => (queue = queue.then(task).catch(fail));
+
+  const write = (chunk) => writer.write(chunk).catch(noop);
+
+  const send = (chunk) => {
+    if (replay) {
+      replay.push(chunk);
+      replaySize += chunk.length;
+      if (replaySize > MAX_REPLAY) replay = null;
+    }
+    return write(chunk);
+  };
+
+  const pipeDown = async (host, port) => {
+    let pad = 2;
+    for (;;) {
+      let gotData = false;
+      try {
+        const source = socket.readable.getReader({ mode: 'byob' });
+        let view = new Uint8Array(READ_SIZE);
+        for (;;) {
+          const { done, value } = await source.read(view);
+          if (done) break;
+          if (!gotData) {
+            gotData = true;
+            replay = null;
+            const key = `${host}:${port}`;
+            if (route) remember(goodRoutes, key, route, 1000);
+            else goodRoutes.delete(key);
+          }
+          await out.write(encodeFrame(value, pad));
+          pad = 0;
+          view = new Uint8Array(value.buffer);
+        }
+      } catch {}
+      if (gotData || closed || !replay || (proxies && tries >= routeCount())) break;
+      socket.close().catch(noop);
+      let retried = false;
+      await enqueue(async () => {
+        if (closed || !replay) return;
+        socket = await dial(host, port);
+        if (closed) return socket.close();
+        writer = socket.writable.getWriter();
+        for (const chunk of replay) await write(chunk);
+        if (ended) await writer.close().catch(noop);
+        retried = true;
+      });
+      if (!retried) break;
+    }
+    await shutdown();
+  };
+
+  const start = async (data) => {
+    const header = parseHeader(data);
+    if (!header || header.cmd !== 1) throw new Error('bad request');
+    const { host, port, offset } = header;
+    first = goodRoutes.get(`${host}:${port}`) ?? 0;
+    if (first) proxies = await loadProxies(env);
+    socket = await dial(host, port);
+    if (closed) return socket.close();
+    writer = socket.writable.getWriter();
+    if (offset < data.length) await send(data.subarray(offset));
+    downlink = pipeDown(host, port).catch(fail);
+  };
+
+  const forward = (data) => {
+    if (!replay) return write(data);
+    return enqueue(() => {
+      if (closed) return;
+      return writer ? send(data) : start(data);
+    });
+  };
+
+  try {
+    let parts = [];
+    let size = 0;
+    let need = 5;
+    while (!closed) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.length;
+      if (size < need) {
+        parts.push(value);
+        continue;
+      }
+      let buf = value;
+      if (parts.length) {
+        buf = new Uint8Array(size);
+        let at = 0;
+        for (const part of parts) {
+          buf.set(part, at);
+          at += part.length;
+        }
+        buf.set(value, at);
+        parts = [];
+      }
+      let off = 0;
+      need = 5;
+      while (size - off >= 5) {
+        if (buf[off] !== 0) throw new Error('compressed');
+        const length = ((buf[off + 1] << 24) | (buf[off + 2] << 16) | (buf[off + 3] << 8) | buf[off + 4]) >>> 0;
+        if (length > MAX_FRAME) throw new Error('frame too large');
+        if (size - off < 5 + length) {
+          need = 5 + length;
+          break;
+        }
+        const stop = off + 5 + length;
+        for (let i = off + 5; i < stop; ) {
+          if (buf[i++] !== 10) throw new Error('bad message');
+          let n = 0;
+          let shift = 0;
+          let byte;
+          do {
+            byte = buf[i++];
+            n |= (byte & 127) << shift;
+            shift += 7;
+          } while (byte & 128 && shift < 28);
+          if (byte & 128 || i + n > stop) throw new Error('bad message');
+          if (n) await forward(buf.subarray(i, i + n));
+          i += n;
+        }
+        off = stop;
+      }
+      size -= off;
+      if (size) parts.push(off ? buf.subarray(off) : buf);
+    }
+    await enqueue(() => {
+      ended = true;
+      if (downlink) return writer.close().catch(noop);
+    });
+    if (downlink) await downlink;
+    else await shutdown();
+  } catch {
+    await fail();
+  }
+};
 
 const NGINX_HTML = `<!DOCTYPE html>
 <html><head><title>Welcome to nginx!</title>
@@ -68,298 +380,6 @@ document.getElementById('copy').onclick = async () => {
 </script></main></body></html>`;
 };
 
-const USER_ID = Uint8Array.from(UUID.replace(/-/g, '').match(/../g), (h) => parseInt(h, 16));
-const PATHS = new Set([`/${SERVICE_NAME}/Tun`, `/${SERVICE_NAME}/TunMulti`]);
-const HTML_TYPE = 'text/html; charset=utf-8';
-const decoder = new TextDecoder();
-const encoder = new TextEncoder();
-
-const concat = (parts, size) => {
-  const out = new Uint8Array(size);
-  let offset = 0;
-  for (const part of parts) {
-    out.set(part, offset);
-    offset += part.length;
-  }
-  return out;
-};
-
-const encodeFrame = (data, pad) => {
-  const size = data.length + pad;
-  let n = 1;
-  for (let v = size; v >= 128; v >>>= 7) n++;
-  const out = new Uint8Array(6 + n + size);
-  new DataView(out.buffer).setUint32(1, 1 + n + size);
-  out[5] = 10;
-  let i = 6, v = size;
-  for (; v >= 128; v >>>= 7) out[i++] = v | 128;
-  out[i++] = v;
-  out.set(data, i + pad);
-  return out;
-};
-
-const encodeTrailer = (code) => {
-  const text = encoder.encode(`grpc-status:${code}\r\n`);
-  return Uint8Array.of(0x80, 0, 0, 0, text.length, ...text);
-};
-
-function* decodeMessage(msg) {
-  for (let i = 0; i < msg.length; ) {
-    if (msg[i++] !== 10) throw new Error('bad message');
-    let n = 0, shift = 0, b;
-    do { b = msg[i++]; n |= (b & 127) << shift; shift += 7; } while (b & 128 && shift < 28);
-    if (b & 128 || i + n > msg.length) throw new Error('bad message');
-    if (n) yield msg.subarray(i, i + n);
-    i += n;
-  }
-}
-
-const parseHeader = (d) => {
-  if (d.length < 22 || d[0] !== 0 || !USER_ID.every((b, i) => d[i + 1] === b)) return null;
-  let p = 18 + d[17];
-  if (p + 4 > d.length) return null;
-  const cmd = d[p], port = (d[p + 1] << 8) | d[p + 2], type = d[p + 3];
-  p += 4;
-  let host;
-  if (type === 1) {
-    if (p + 4 > d.length) return null;
-    host = d.subarray(p, p + 4).join('.');
-    p += 4;
-  } else if (type === 2) {
-    const len = d[p++];
-    if (!len || p + len > d.length) return null;
-    host = decoder.decode(d.subarray(p, p + len));
-    p += len;
-  } else if (type === 3) {
-    if (p + 16 > d.length) return null;
-    const g = [];
-    for (let i = 0; i < 16; i += 2) g.push(((d[p + i] << 8) | d[p + i + 1]).toString(16));
-    host = `[${g.join(':')}]`;
-    p += 16;
-  } else return null;
-  return { cmd, port, host, offset: p };
-};
-
-const open = async (hostname, port, timeout = CONNECT_TIMEOUT_MS) => {
-  const socket = connect({ hostname, port });
-  socket.closed.catch(() => {});
-  let timer;
-  try {
-    await Promise.race([
-      socket.opened,
-      new Promise((_, reject) => { timer = setTimeout(reject, timeout, new Error('timeout')); }),
-    ]);
-    return socket;
-  } catch (err) {
-    socket.close().catch(() => {});
-    throw err;
-  } finally {
-    clearTimeout(timer);
-  }
-};
-
-const resolveIPv4 = async (host) => {
-  if (/^(\d{1,3}\.){3}\d{1,3}$/.test(host)) return host;
-  if (host.startsWith('[')) throw new Error('ipv6 target');
-  const res = await fetch(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(host)}&type=A`, {
-    headers: { accept: 'application/dns-json' },
-    signal: AbortSignal.timeout(CONNECT_TIMEOUT_MS),
-    cf: { cacheEverything: true, cacheTtl: 300 },
-  });
-  if (!res.ok) throw new Error('dns failed');
-  const ip = (await res.json()).Answer?.find((a) => a.type === 1)?.data;
-  if (!ip) throw new Error('no A record');
-  return ip;
-};
-
-const toNat64 = (prefix, ip) => {
-  const hex = ip.split('.').map((n) => Number(n).toString(16).padStart(2, '0')).join('');
-  return `[${prefix}${hex.slice(0, 4)}:${hex.slice(4)}]`;
-};
-
-const savedProxies = async (env, cached = true) =>
-  (await env.KV?.get(KV_KEY, cached ? { type: 'json', cacheTtl: 60 } : { type: 'json' }).catch(() => null)) ?? PROXY_IPS;
-
-const regionNames = (() => {
-  try { return new Intl.DisplayNames(['en'], { type: 'region' }); } catch { return null; }
-})();
-
-const validCountry = (code) => typeof code === 'string' && /^[A-Z]{2}$/.test(code);
-
-const countryInfo = (code) => {
-  const cc = typeof code === 'string' ? code.trim().toUpperCase() : '';
-  if (!validCountry(cc)) return { code: '', name: '' };
-  let name = cc;
-  try { name = regionNames?.of(cc) || cc; } catch {}
-  return { code: cc, name };
-};
-
-const savedCountry = async (env) => countryInfo(await env.KV?.get(KV_COUNTRY_KEY).catch(() => null));
-
-const buildRoutes = async (env) => [
-  (host, port) => open(host, port),
-  ...(await savedProxies(env)).map((address) => {
-    const [ip, port] = address.split(':');
-    return () => open(ip, Number(port));
-  }),
-  ...NAT64_PREFIXES.map((prefix) => async (host, port) => open(toNat64(prefix, await resolveIPv4(host)), port)),
-];
-
-const goodRoutes = new Map();
-
-const tunnel = async (request, writable, isWeb, env) => {
-  const out = writable.getWriter();
-  const reader = request.body.getReader();
-  let socket, writer, downlink, closed = false, ended = false, first = 0, route = 0, tries = 0;
-  let replay = [], replaySize = 0;
-  let routes = [(host, port) => open(host, port)], expanded = false;
-  let queue = Promise.resolve();
-
-  const expand = async () => {
-    routes = await buildRoutes(env);
-    expanded = true;
-  };
-
-  const dial = async (host, port) => {
-    while (!closed) {
-      if (tries < routes.length) {
-        route = (first + tries++) % routes.length;
-        try {
-          return await routes[route](host, port);
-        } catch {}
-      } else if (!expanded) {
-        await expand();
-      } else break;
-    }
-    throw new Error('no route');
-  };
-
-  const shutdown = async (code = 0) => {
-    if (closed) return;
-    closed = true;
-    socket?.close().catch(() => {});
-    try {
-      if (isWeb) await out.write(encodeTrailer(code));
-      await out.close();
-    } catch {}
-    reader.cancel().catch(() => {});
-  };
-  const fail = () => shutdown(13);
-  const enqueue = (task) => (queue = queue.then(task).catch(fail));
-
-  const write = (chunk) => writer.write(chunk).catch(() => {});
-
-  const send = (chunk) => {
-    if (replay) {
-      replay.push(chunk);
-      replaySize += chunk.length;
-      if (replaySize > MAX_REPLAY) replay = null;
-    }
-    return write(chunk);
-  };
-
-  const pipeDown = async (host, port) => {
-    let pad = 2;
-    for (;;) {
-      let view = new Uint8Array(READ_SIZE);
-      let gotData = false;
-      try {
-        const source = socket.readable.getReader({ mode: 'byob' });
-        for (;;) {
-          const { done, value } = await source.read(view);
-          if (done) break;
-          if (!gotData) {
-            if (goodRoutes.size >= 1000) goodRoutes.clear();
-            goodRoutes.set(`${host}:${port}`, route);
-          }
-          gotData = true;
-          replay = null;
-          await out.write(encodeFrame(value, pad));
-          pad = 0;
-          view = new Uint8Array(value.buffer);
-        }
-      } catch {}
-      if (gotData || closed || !replay || (expanded && tries >= routes.length)) break;
-      socket.close().catch(() => {});
-      let retried = false;
-      await enqueue(async () => {
-        if (closed || !replay) return;
-        socket = await dial(host, port);
-        if (closed) return socket.close();
-        writer = socket.writable.getWriter();
-        for (const chunk of replay) await write(chunk);
-        if (ended) await writer.close().catch(() => {});
-        retried = true;
-      });
-      if (!retried) break;
-    }
-    await shutdown();
-  };
-
-  const start = async (data) => {
-    const h = parseHeader(data);
-    if (!h || h.cmd !== 1) throw new Error('bad request');
-    first = goodRoutes.get(`${h.host}:${h.port}`) ?? 0;
-    if (first) await expand();
-    socket = await dial(h.host, h.port);
-    if (closed) return socket.close();
-    writer = socket.writable.getWriter();
-    if (h.offset < data.length) await send(data.subarray(h.offset));
-    downlink = pipeDown(h.host, h.port).catch(fail);
-  };
-
-  const forward = (data) => {
-    if (!replay) return write(data);
-    return enqueue(() => {
-      if (closed) return;
-      return writer ? send(data) : start(data);
-    });
-  };
-
-  try {
-    const parts = [];
-    let size = 0, need = 5;
-    while (!closed) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      parts.push(value);
-      size += value.length;
-      if (size < need) continue;
-      const buf = parts.length === 1 ? value : concat(parts, size);
-      const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
-      let off = 0;
-      need = 5;
-      while (size - off >= 5) {
-        if (buf[off] !== 0) throw new Error('compressed');
-        const len = view.getUint32(off + 1);
-        if (len > MAX_FRAME) throw new Error('frame too large');
-        if (size - off < 5 + len) {
-          need = 5 + len;
-          break;
-        }
-        for (const data of decodeMessage(buf.subarray(off + 5, off + 5 + len))) await forward(data);
-        off += 5 + len;
-      }
-      parts.length = 0;
-      size -= off;
-      if (size) parts.push(buf.subarray(off));
-    }
-    if (downlink) {
-      ended = true;
-      await writer.close().catch(() => {});
-      await downlink;
-    } else {
-      await shutdown();
-    }
-  } catch {
-    await fail();
-  }
-};
-
-const PING_TIMEOUT_MS = 2000;
-const PROXY_LIST_URL = 'https://raw.githubusercontent.com/NiREvil/vless/main/sub/country_proxies/';
-const ADDRESS = /^((?:\d{1,3}\.){3}\d{1,3}):(\d{1,5})$/;
-
 const ADMIN_HTML = `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Proxy Admin</title>
 <style>
@@ -377,7 +397,7 @@ label,.card-title,.card-head h2{display:block;margin:0 0 .55rem;font-size:.78rem
 #flag{width:30px;height:22px;object-fit:cover;border-radius:6px;border:1px solid var(--border);flex:none}
 select,textarea{font:inherit;color:var(--text);background:var(--field);border:1px solid var(--border);border-radius:.75rem;transition:border-color .15s,box-shadow .15s,background-color .15s}
 select{flex:1;min-width:0;appearance:none;padding:.65rem 2.4rem .65rem .9rem;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%2364748b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right .85rem center;cursor:pointer}
-textarea{display:block;width:100%;min-height:11.5rem;padding:.8rem .9rem;resize:vertical;font:13px/1.65 ui-monospace,SFMono-Regular,Consolas,monospace}
+textarea{display:block;width:100%;min-height:15rem;padding:.8rem .9rem;resize:vertical;font:13px/1.65 ui-monospace,SFMono-Regular,Consolas,monospace}
 select:hover,textarea:hover{border-color:var(--border-2)}
 select:focus,textarea:focus{outline:none;border-color:var(--accent);background-color:#fff;box-shadow:0 0 0 3px var(--ring)}
 .meter{margin-top:1rem}
@@ -385,7 +405,8 @@ progress{display:block;width:100%;height:6px;border:0;border-radius:999px;overfl
 progress::-webkit-progress-bar{background:#e2e8f0;border-radius:999px}
 progress::-webkit-progress-value{background:var(--accent);border-radius:999px;transition:width .2s ease}
 progress::-moz-progress-bar{background:var(--accent);border-radius:999px}
-#status{margin:.65rem 0 0;min-height:1.25rem;font-size:.85rem;color:var(--muted)}
+#status{margin:.75rem 0 0;font-size:.85rem;color:var(--muted)}
+#status:empty{display:none}
 #status[data-tone=ok]{color:var(--ok)}
 #status[data-tone=bad]{color:var(--bad)}
 button{font:inherit;font-size:.875rem;font-weight:600;padding:.5rem 1.1rem;border:0;border-radius:.65rem;background:var(--accent);color:#fff;cursor:pointer;transition:background .15s,opacity .15s,transform .05s}
@@ -470,6 +491,7 @@ const showCountry = (cc) => {
   }
   if (!$('country').querySelector('option[value="' + cc + '"]')) $('country').add(new Option(names.of(cc), cc));
   $('country').value = cc;
+  $('flag').onerror = () => { $('flag').hidden = true; };
   $('flag').src = 'https://flagcdn.com/w80/' + cc.toLowerCase() + '.png';
   $('flag').alt = names.of(cc);
   $('flag').hidden = false;
@@ -590,95 +612,109 @@ api('/admin/state').then((server) => {
 });
 </script></body></html>`;
 
+const NO_STORE = { 'cache-control': 'no-store' };
+const json = (data) => Response.json(data, { headers: NO_STORE });
+const status = (code) => new Response(null, { status: code });
+const html = (body, cache = 'no-store') => new Response(body, { headers: { 'content-type': HTML_TYPE, 'cache-control': cache } });
+const validCountry = (code) => /^[A-Z]{2}$/.test(code);
+const isJson = (request) => request.headers.get('content-type')?.startsWith('application/json');
+
+const countryInfo = (value) => {
+  const code = typeof value === 'string' ? value.trim().toUpperCase() : '';
+  if (!validCountry(code)) return { code: '', name: '' };
+  let name = code;
+  try {
+    regionNames ??= new Intl.DisplayNames(['en'], { type: 'region' });
+    name = regionNames.of(code) || code;
+  } catch {}
+  return { code, name };
+};
+
+const savedProxies = async (env) => (await env.KV?.get(KV_KEY, { type: 'json' }).catch(() => null)) ?? PROXY_IPS;
+const savedCountry = async (env) => countryInfo(await env.KV?.get(KV_COUNTRY_KEY).catch(() => null));
+const putCountry = (env, code) => (code ? env.KV.put(KV_COUNTRY_KEY, code) : env.KV.delete(KV_COUNTRY_KEY));
+
 const admin = async (request, { pathname, searchParams }, env) => {
-  const noStore = { 'cache-control': 'no-store' };
-  const json = (data) => Response.json(data, { headers: noStore });
-  const fail = (status) => new Response(null, { status });
+  const { method } = request;
 
   if (pathname === '/admin/proxies') {
-    if (request.method === 'GET') return json(await savedProxies(env, false));
-    if (request.method !== 'POST' || !request.headers.get('content-type')?.startsWith('application/json')) return fail(405);
-    if (!env.KV) return fail(503);
+    if (method === 'GET') return json(await savedProxies(env));
+    if (method !== 'POST' || !isJson(request)) return status(405);
+    if (!env.KV) return status(503);
     const body = await request.json().catch(() => null);
-    const list = Array.isArray(body) ? body : body?.proxies;
-    const raw = Array.isArray(body) ? undefined : body?.country;
-    const cc = typeof raw === 'string' ? raw.toUpperCase() : raw;
-    if (!Array.isArray(list) || !list.length || list.length > MAX_PROXIES || !list.every((a) => typeof a === 'string' && ADDRESS.test(a))) return fail(400);
-    if (cc !== undefined && cc !== '' && !validCountry(cc)) return fail(400);
+    const isList = Array.isArray(body);
+    const list = isList ? body : body?.proxies;
+    const raw = isList ? undefined : body?.country;
+    const code = typeof raw === 'string' ? raw.toUpperCase() : raw;
+    if (!Array.isArray(list) || !list.length || list.length > MAX_PROXIES || !list.every((a) => typeof a === 'string' && ADDRESS.test(a))) return status(400);
+    if (code !== undefined && code !== '' && !(typeof code === 'string' && validCountry(code))) return status(400);
     await env.KV.put(KV_KEY, JSON.stringify(list));
-    if (cc === '') await env.KV.delete(KV_COUNTRY_KEY);
-    else if (cc) await env.KV.put(KV_COUNTRY_KEY, cc);
-    return json({ proxies: list, country: cc === undefined ? await savedCountry(env) : countryInfo(cc) });
+    proxyCache = list;
+    proxyExpires = Date.now() + PROXY_TTL_MS;
+    if (code !== undefined) await putCountry(env, code);
+    return json({ proxies: list, country: code === undefined ? await savedCountry(env) : countryInfo(code) });
   }
   if (pathname === '/admin/country') {
-    if (request.method === 'POST') {
-      if (!request.headers.get('content-type')?.startsWith('application/json')) return fail(405);
-      if (!env.KV) return fail(503);
-      const body = await request.json().catch(() => null);
-      const cc = typeof body?.country === 'string' ? body.country.toUpperCase() : null;
-      if (cc === null || (cc !== '' && !validCountry(cc))) return fail(400);
-      if (cc) await env.KV.put(KV_COUNTRY_KEY, cc);
-      else await env.KV.delete(KV_COUNTRY_KEY);
-      return json(countryInfo(cc));
-    }
-    if (request.method !== 'GET') return fail(405);
-    return json(await savedCountry(env));
+    if (method === 'GET') return json(await savedCountry(env));
+    if (method !== 'POST' || !isJson(request)) return status(405);
+    if (!env.KV) return status(503);
+    const body = await request.json().catch(() => null);
+    const code = typeof body?.country === 'string' ? body.country.toUpperCase() : null;
+    if (code === null || (code !== '' && !validCountry(code))) return status(400);
+    await putCountry(env, code);
+    return json(countryInfo(code));
   }
-  if (request.method !== 'GET') return fail(405);
-  if (pathname === '/admin') {
-    return new Response(ADMIN_HTML, { headers: { 'content-type': HTML_TYPE, ...noStore } });
-  }
+  if (method !== 'GET') return status(405);
+  if (pathname === '/admin') return html(ADMIN_HTML);
   if (pathname === '/admin/state') {
-    const [proxies, country] = await Promise.all([savedProxies(env, false), savedCountry(env)]);
+    const [proxies, country] = await Promise.all([savedProxies(env), savedCountry(env)]);
     return json({ proxies, country, kv: !!env.KV });
   }
   if (pathname === '/admin/list') {
-    const cc = searchParams.get('cc')?.toUpperCase();
-    if (!/^[A-Z]{2}$/.test(cc)) return fail(400);
-    const res = await fetch(`${PROXY_LIST_URL}${cc}.txt`, { cf: { cacheEverything: true, cacheTtl: 300 } });
-    if (!res.ok) return fail(res.status);
-    const list = (await res.text()).split('\n').flatMap((line) => {
+    const code = searchParams.get('cc')?.toUpperCase();
+    if (!code || !validCountry(code)) return status(400);
+    const res = await fetch(`${PROXY_LIST_URL}${code}.txt`, { cf: { cacheEverything: true, cacheTtl: 300 } });
+    if (!res.ok) return status(res.status);
+    const list = new Set();
+    for (const line of (await res.text()).split('\n')) {
       const [ip, port = '443'] = line.trim().split(/[:\s]+/);
       const address = `${ip}:${port}`;
-      return ADDRESS.test(address) ? [address] : [];
-    });
-    return json([...new Set(list)]);
+      if (ADDRESS.test(address)) list.add(address);
+    }
+    return json([...list]);
   }
   if (pathname === '/admin/ping') {
     const match = searchParams.get('address')?.match(ADDRESS);
-    if (!match) return fail(400);
-    const start = Date.now();
+    if (!match) return status(400);
+    const started = Date.now();
     try {
       const socket = await open(match[1], Number(match[2]), PING_TIMEOUT_MS);
-      const ping = Date.now() - start;
-      socket.close().catch(() => {});
+      const ping = Date.now() - started;
+      socket.close().catch(noop);
       return json(ping);
     } catch {
       return json(null);
     }
   }
-  return fail(404);
+  return status(404);
 };
 
 export default {
   fetch(request, env, ctx) {
     const url = new URL(request.url);
-    const { pathname, hostname } = url;
+    const { pathname } = url;
+    if (request.method === 'POST' && PATHS.has(pathname)) {
+      const type = request.headers.get('content-type') || '';
+      if (!request.body || !type.startsWith('application/grpc')) return status(404);
+      const { readable, writable } = new IdentityTransformStream();
+      ctx.waitUntil(tunnel(request, writable, type.startsWith('application/grpc-web'), env));
+      return new Response(readable, { headers: { 'content-type': type, 'cache-control': 'no-store' } });
+    }
     if (pathname === '/admin' || pathname.startsWith('/admin/')) return admin(request, url, env);
     if (request.method === 'GET') {
-      if (pathname === '/') {
-        return new Response(NGINX_HTML, { headers: { 'content-type': HTML_TYPE, 'cache-control': 'public, max-age=86400' } });
-      }
-      if (pathname === `/${UUID}`) {
-        return new Response(confPage(hostname), { headers: { 'content-type': HTML_TYPE, 'cache-control': 'no-store' } });
-      }
+      if (pathname === '/') return html(NGINX_HTML, 'public, max-age=86400');
+      if (pathname === `/${UUID}`) return html(confPage(url.hostname));
     }
-    const type = request.headers.get('content-type') || '';
-    if (request.method !== 'POST' || !request.body || !type.startsWith('application/grpc') || !PATHS.has(pathname)) {
-      return new Response(null, { status: 404 });
-    }
-    const { readable, writable } = new IdentityTransformStream();
-    ctx.waitUntil(tunnel(request, writable, type.startsWith('application/grpc-web'), env));
-    return new Response(readable, { headers: { 'content-type': type, 'cache-control': 'no-store' } });
+    return status(404);
   },
 };
