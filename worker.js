@@ -428,51 +428,63 @@ document.getElementById('copy').onclick = async () => {
 const ADMIN_HTML = `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Proxy Admin</title>
 <style>
-:root{color-scheme:light;--bg:#f6f7f9;--card:#fff;--text:#111827;--muted:#6b7280;--line:#e5e7eb;--accent:#2563eb;--ok:#16a34a;--mid:#b45309;--bad:#dc2626}
+:root{color-scheme:light;--bg:#f4f5f7;--card:#fff;--field:#f8fafc;--text:#111827;--muted:#6b7280;--line:#e5e7eb;--accent:#2563eb;--ok:#15803d;--mid:#b45309;--bad:#dc2626}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
-#rules{display:grid;gap:.75rem}
-body{margin:0;padding:2rem .75rem;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,sans-serif}
-main{width:min(100%,26rem);margin:0 auto;padding:1rem;display:grid;gap:.75rem;background:var(--card);border:1px solid var(--line);border-radius:1rem}
-summary,.menu button{display:flex;align-items:center;gap:.6rem}
-summary{padding:.65rem .75rem;background:var(--bg);border:1px solid var(--line);border-radius:.65rem;cursor:pointer;list-style:none}
+body{margin:0;padding:2rem 1rem;background:var(--bg);color:var(--text);font:14px/1.5 system-ui,sans-serif}
+main{width:min(100%,56rem);margin:0 auto;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,22rem),1fr));gap:1rem;align-items:start}
+section{display:grid;gap:.75rem;padding:1rem;background:var(--card);border:1px solid var(--line);border-radius:1rem}
+header{display:flex;align-items:center;justify-content:space-between;min-height:2rem}
+h2{margin:0;font-size:.95rem}
+footer{grid-column:1/-1;display:flex;align-items:center;justify-content:flex-end;gap:1rem}
+input,textarea,summary,button{font:inherit;border-radius:.6rem}
+input,textarea,summary{width:100%;min-width:0;height:2.5rem;padding:0 .7rem;background:var(--field);color:var(--text);border:1px solid var(--line)}
+textarea{height:auto;min-height:12rem;padding:.7rem;resize:vertical;font:13px/1.8 ui-monospace,Consolas,monospace}
+input{font:13px ui-monospace,Consolas,monospace}
+button{border:0;cursor:pointer;background:var(--accent);color:#fff;font-weight:600}
+button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+details{position:relative;min-width:0}
+summary,.menu button{display:flex;align-items:center;gap:.5rem;white-space:nowrap}
+summary{cursor:pointer;list-style:none;overflow:hidden}
 summary::-webkit-details-marker{display:none}
 summary::after{content:"▾";margin-left:auto;color:var(--muted)}
-details img{width:24px;height:16px;object-fit:cover;border-radius:3px}
-#top{display:flex;align-items:flex-start;gap:.5rem}
-#top details,.rule details{flex:1;min-width:0}
-.rule{display:flex;flex-wrap:wrap;align-items:flex-start;gap:.5rem}
-.rule input{width:100%;font:13px ui-monospace,Consolas,monospace;padding:.65rem .75rem;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:.65rem}
-.icon{width:2.8rem;height:2.8rem;flex:none;padding:0;font-size:1.2rem}
-.rule .icon{background:var(--bg);color:var(--muted);border:1px solid var(--line)}
-.menu{max-height:15rem;overflow:auto;margin-top:.35rem;border:1px solid var(--line);border-radius:.65rem}
-.menu button{width:100%;padding:.5rem .75rem;background:none;color:var(--text);font-weight:400;border-radius:0}
+details img{width:24px;height:16px;flex:none;object-fit:cover;border-radius:3px}
+.menu{position:absolute;z-index:2;top:2.8rem;right:0;width:max(100%,14rem);max-height:15rem;overflow:auto;padding:.25rem;background:var(--card);border:1px solid var(--line);border-radius:.6rem;box-shadow:0 12px 28px -12px rgba(0,0,0,.25)}
+.menu button{width:100%;padding:.45rem .6rem;background:none;color:var(--text);font-weight:400}
 .menu button:hover{background:var(--bg)}
-.menu button:focus-visible{outline-offset:-2px}
-select,textarea,button{font:inherit;border-radius:.65rem}
-select,textarea{width:100%;min-width:0;padding:.65rem .75rem;background:var(--bg);color:var(--text);border:1px solid var(--line)}
-textarea{min-height:11rem;resize:vertical;font:13px/1.8 ui-monospace,Consolas,monospace}
-button{padding:.65rem;border:0;background:var(--accent);color:#fff;font-weight:600;cursor:pointer}
-button:disabled{opacity:.5;cursor:default}
-:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#add{width:2rem;height:2rem;font-size:1.2rem;line-height:1}
+#rules{display:grid;gap:.5rem}
+.rule{display:grid;grid-template-columns:minmax(0,1fr) 7.5rem 2rem;gap:.4rem;align-items:center}
+.rule summary{padding:0 .5rem;gap:.35rem}
+.remove{height:2rem;background:none;color:var(--muted);font-size:1.2rem}
+.remove:hover{color:var(--bad)}
+#empty{margin:0;padding:1.5rem 0;text-align:center;color:var(--muted)}
+#rules:not(:empty)+#empty{display:none}
+#save{padding:0 2rem;height:2.5rem}
 progress{width:100%;height:4px;accent-color:var(--accent)}
-#status{margin:0;text-align:center;font-size:.8rem;color:var(--muted)}
-#status:empty{display:none}
+#status{margin:0;flex:1;color:var(--muted)}
 #status[data-tone=ok]{color:var(--ok)}
 #status[data-tone=bad]{color:var(--bad)}
-ol{margin:0;padding:0;list-style:none;max-height:16rem;overflow:auto;font:13px ui-monospace,Consolas,monospace}
-li{display:flex;justify-content:space-between;padding:.45rem .25rem;border-top:1px solid var(--line)}
+ol{margin:0;padding:0;list-style:none;max-height:12rem;overflow:auto;font:13px ui-monospace,Consolas,monospace}
+li{display:flex;justify-content:space-between;padding:.4rem .25rem;border-top:1px solid var(--line)}
 .fast{color:var(--ok)}.mid{color:var(--mid)}.slow{color:var(--bad)}
 </style>
 </head><body><main>
-<div id="top"><details id="picker"><summary aria-label="Default country"><img id="flag" alt="" hidden><span id="label">No IP</span></summary><div id="menu" class="menu"></div></details><button id="add" class="icon" type="button" aria-label="Add routing rule">+</button></div>
-<div id="rules" hidden></div>
+<section aria-labelledby="default-title">
+<header><h2 id="default-title">Default IP</h2></header>
+<details id="picker"><summary aria-label="Default country"><img id="flag" alt="" hidden><span id="label">No IP</span></summary><div id="menu" class="menu"></div></details>
 <select id="country" hidden><option value="" hidden>Manual list</option><option value="none">No IP</option></select>
 <div id="meter" hidden><progress id="bar" value="0" max="1" aria-label="Test progress"></progress></div>
 <textarea id="proxies" dir="ltr" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Proxy IPs" placeholder="Default: 104.168.76.144:443"></textarea>
-<button id="save" type="button">Save</button>
-<p id="status" role="status" aria-live="polite"></p>
 <ol id="results" aria-label="Test results" hidden></ol>
+</section>
+<section aria-labelledby="rules-title">
+<header><h2 id="rules-title">Rules</h2><button id="add" type="button" aria-label="Add routing rule">+</button></header>
+<div id="rules"></div>
+<p id="empty">No rules</p>
+</section>
+<footer><p id="status" role="status" aria-live="polite"></p><button id="save" type="button">Save</button></footer>
 </main>
 <script>
 const MAX = 10;
@@ -608,7 +620,7 @@ const addRule = (saved = {}) => {
   row.rule = { country: saved.country || '', proxies: saved.proxies || [] };
   const input = document.createElement('input');
   input.value = saved.pattern || '';
-  input.placeholder = '*.ir, *youtube.com, 1.1.1.0/24';
+  input.placeholder = '*.ir or 1.1.1.1';
   input.dir = 'ltr';
   input.autocapitalize = 'off';
   input.spellcheck = false;
@@ -620,7 +632,7 @@ const addRule = (saved = {}) => {
   details.append(summary, menu);
   const remove = document.createElement('button');
   remove.type = 'button';
-  remove.className = 'icon';
+  remove.className = 'remove';
   remove.textContent = '×';
   remove.setAttribute('aria-label', 'Remove rule');
   const show = (note) => {
@@ -632,11 +644,11 @@ const addRule = (saved = {}) => {
       image.src = flagUrl(cc);
       summary.append(image);
     }
-    summary.append((cc ? names.of(cc) : 'Country') + (note ? ' · ' + note : ''));
+    summary.append(cc ? cc + (note ? ' · ' + note : '') : 'Country');
+    summary.title = cc ? names.of(cc) : '';
   };
   remove.onclick = () => {
     row.remove();
-    $('rules').hidden = !$('rules').children.length;
     say('Press Save to apply');
   };
   buildMenu(details, menu, countries, async (cc) => {
@@ -649,16 +661,15 @@ const addRule = (saved = {}) => {
       const found = await testList(cc, alive, (items, done, total) => show(done + '/' + total));
       if (!alive()) return;
       row.rule.proxies = found.slice(0, 3).map((r) => r.address);
-      show(row.rule.proxies.length ? row.rule.proxies.length + ' IP' : 'no working IP');
+      show(row.rule.proxies.length ? row.rule.proxies.length : '✕');
       if (row.rule.proxies.length) say('Press Save to apply');
     } catch {
-      if (alive()) show('list failed');
+      if (alive()) show('✕');
     }
   });
-  show(row.rule.proxies.length ? row.rule.proxies.length + ' IP' : '');
+  show(row.rule.proxies.length ? row.rule.proxies.length : '');
   row.append(input, details, remove);
   $('rules').append(row);
-  $('rules').hidden = false;
 };
 
 const saveRules = async () => {
@@ -691,7 +702,9 @@ $('save').onclick = async () => {
 
 $('add').onclick = () => {
   if (!rulesLoaded) return say('Rules are not loaded. Reload the page.', 'bad');
-  if ($('rules').children.length < 20) addRule();
+  if ($('rules').children.length >= 20) return;
+  addRule();
+  $('rules').lastElementChild.querySelector('input').focus();
 };
 
 $('country').onchange = async () => {
